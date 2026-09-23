@@ -21,6 +21,7 @@ The presently included submodules are:
     pysemtools.io.re2
     pysemtools.io.wrappers
     pysemtools.monitoring
+    pysemtools.nmsh
     pysemtools.rom
 
 The compression module inside the package is still considered to be experimental and is prone to change, therefore its documentation is not yet included here.
@@ -117,6 +118,16 @@ monitoring
 ~~~~~~~~~~
 
 .. automodule :: pysemtools.monitoring
+    :members:
+
+nmsh
+~~~~
+
+Tools for the ``.nmsh`` mesh files read by Neko: checking, partitioning, generating and converting them.
+The file readers are in ``pysemtools.io.nmsh`` and the ``NmshMesh`` data type in ``pysemtools.datatypes``.
+See :doc:`nmsh` for a guided description.
+
+.. automodule :: pysemtools.nmsh
     :members:
 
 rom

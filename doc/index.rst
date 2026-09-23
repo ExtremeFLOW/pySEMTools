@@ -17,6 +17,7 @@ The following pages contain documentation for some of the most relevant classes 
    ./pages/datatypes
    ./pages/interpolation
    ./pages/io
+   ./pages/nmsh
    ./pages/convert
 
 
