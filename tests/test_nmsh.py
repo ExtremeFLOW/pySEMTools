@@ -26,7 +26,7 @@ from pysemtools.nmsh import (
     count_edges,
     skin,
 )
-from pysemtools.io.nmsh import VERTEX_IJK
+from pysemtools.io.nmsh import VERTEX_IJK, EL_DT, ZONE_DT
 from pysemtools.io.re2 import RE2_TO_NEKO_FACET
 from pysemtools.datatypes.corner_mesh_geometry import gll_nodes, gll_coordinates, min_jacobian
 from pysemtools.datatypes import Coef
@@ -310,3 +310,30 @@ def test_cli(tmp_path):
 
     # Nonexistent input is an error, not a traceback
     assert nmsh_cli(["check", str(tmp_path / "missing.nmsh")]) == 1
+
+
+def test_re2_conversion_matches_neko(tmp_path):
+
+    # hemi.nmsh was written by Neko's Fortran rea2nbin from hemi.re2. The two files must agree
+    # byte for byte except in the partner element and point ids of labelled zones, which Neko
+    # leaves uninitialised and this converter writes as zeros.
+    out = str(tmp_path / "hemi.nmsh")
+    re2_to_nmsh("examples/data/hemi.re2", out, comm=comm)
+
+    with open(out, "rb") as f1, open("examples/data/hemi.nmsh", "rb") as f2:
+        mine, neko = f1.read(), f2.read()
+    assert len(mine) == len(neko)
+
+    nelv = int(np.frombuffer(mine[:4], "<i4")[0])
+    off = 8 + nelv * EL_DT.itemsize
+    assert mine[: off + 4] == neko[: off + 4]  # header and element section
+    nzones = int(np.frombuffer(mine[off : off + 4], "<i4")[0])
+    z_mine = np.frombuffer(mine[off + 4 : off + 4 + nzones * ZONE_DT.itemsize], ZONE_DT)
+    z_neko = np.frombuffer(neko[off + 4 : off + 4 + nzones * ZONE_DT.itemsize], ZONE_DT)
+    for key in ("e", "f", "p_f", "t"):
+        assert np.array_equal(z_mine[key], z_neko[key])
+    assert mine[off + 4 + nzones * ZONE_DT.itemsize :] == neko[off + 4 + nzones * ZONE_DT.itemsize :]
+
+    report = NmshChecker(comm, NmshMesh.from_file(out, comm)).check(jacobian=True)
+    assert report.passed
+    assert report.nelv == 2042 and int(report.labelled_counts.sum()) == 1232
