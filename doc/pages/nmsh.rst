@@ -23,12 +23,12 @@ MPI-IO. Zone and curve records are handed to the rank that owns their element. A
 ``NmshMesh`` therefore has a local ``nelv`` and a global ``glb_nelv``, like ``Mesh``, and
 ``to_sem_mesh`` gives a ``Mesh`` distributed the same way.
 
-Some algorithms are global by nature: the face and edge counts of the checker and the graph
-partitioners need the vertex ids of the whole mesh. ``NmshChecker`` and ``NmshPartitioner`` gather
-a distributed mesh on every rank with :meth:`~pysemtools.datatypes.nmsh.NmshMesh.gather` before
-running. A replicated mesh, one without a communicator, is what ``generate_box`` and
-``re2_to_nmsh`` produce and what ``gather`` returns; writing it with a communicator lets rank 0
-write the file while the other ranks wait.
+The tools in this page are a different matter. The face and edge counts of the checker, the graph
+partitioners and the first-appearance point numbering of the converter all need the whole mesh at
+once, so ``NmshChecker``, ``NmshPartitioner`` and ``re2_to_nmsh`` run on a single rank and refuse
+to start otherwise, as does the ``pysemtools_nmsh`` command. They work on replicated meshes, which
+is what a read without a communicator gives and what
+:meth:`~pysemtools.datatypes.nmsh.NmshMesh.gather` returns.
 
 Command line interface
 ~~~~~~~~~~~~~~~~~~~~~~

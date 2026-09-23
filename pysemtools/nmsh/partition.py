@@ -15,6 +15,7 @@ from mpi4py import MPI
 from ..monitoring.logger import Logger
 from ..datatypes.nmsh import NmshMesh
 from ..io.nmsh import ZONE_PERIODIC, ZONE_LABELLED
+from .utils import require_single_rank
 from .topology import periodic_min_merge, compress_ids, dual_graph
 
 __all__ = [
@@ -497,9 +498,8 @@ class NmshPartitioner:
     is baked into the element order of the file so that every rank of a
     ``nparts`` rank Neko run receives exactly one partition.
 
-    The partitioning algorithms are global, so a distributed mesh is
-    gathered on every rank first. The reordered mesh is replicated; write it
-    with ``reordered_mesh().write(path, comm=comm)`` so that rank 0 writes it.
+    The partitioning algorithms are global, so the partitioner runs on a
+    single rank.
 
     Parameters
     ----------
@@ -526,11 +526,11 @@ class NmshPartitioner:
     """
 
     def __init__(self, comm, nmsh):
+        require_single_rank(comm, "NmshPartitioner")
         self.log = Logger(comm=comm, module_name="NmshPartitioner")
         self.comm = comm
         if nmsh.is_distributed:
-            self.log.write("debug", "Gathering the distributed mesh for the global partitioning")
-            nmsh = nmsh.gather()
+            nmsh = nmsh.gather()  # a single rank holds the whole mesh already
         self.nmsh = nmsh
         self.adjacency = None
         self.part = None

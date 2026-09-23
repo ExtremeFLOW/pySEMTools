@@ -18,7 +18,7 @@ from ..io.ppymech.neksuite import pynekwrite
 from ..monitoring.logger import Logger
 from ..datatypes.nmsh import NmshMesh
 from ..io.nmsh import MAX_ZONE_LABELS
-from ..io.utils import linear_distribution
+from .utils import require_single_rank
 from .topology import periodic_replace_merge, face_multiplicity, count_edges
 from ..datatypes.corner_mesh_geometry import min_jacobian, facet_gll_mask
 
@@ -130,8 +130,8 @@ class NmshChecker:
     """
     Validate a ``.nmsh`` mesh and report its sizes, zones and quality.
 
-    The checks are global operations on the vertex ids, so a distributed
-    mesh is gathered on every rank first.
+    The checks are global operations on the vertex ids, so the checker
+    runs on a single rank.
 
     Parameters
     ----------
@@ -156,11 +156,11 @@ class NmshChecker:
     """
 
     def __init__(self, comm, nmsh):
+        require_single_rank(comm, "NmshChecker")
         self.log = Logger(comm=comm, module_name="NmshChecker")
         self.comm = comm
         if nmsh.is_distributed:
-            self.log.write("debug", "Gathering the distributed mesh for the global checks")
-            nmsh = nmsh.gather()
+            nmsh = nmsh.gather()  # a single rank holds the whole mesh already
         self.nmsh = nmsh
         self.report = None
         nmsh.validate()
@@ -286,12 +286,11 @@ class NmshChecker:
         self.log.write("info", f"Writing zone-index field to {fname}")
 
         # Order the elements by global id so that the file's linear element
-        # numbering matches the mesh ids, then distribute over the ranks.
+        # numbering matches the mesh ids.
         order = np.argsort(nmsh.element_ids, kind="stable")
-        sorted_mesh = NmshMesh(nmsh.elems[order], nmsh.zones, nmsh.curves).distribute(self.comm)
-        msh = sorted_mesh.to_sem_mesh(lx=lx)
-        nelv, offset_el = linear_distribution(nmsh.nelv, self.comm)
-        flabel = self.report.facet_labels[order][offset_el : offset_el + nelv]
+        msh = NmshMesh(nmsh.elems[order], nmsh.zones, nmsh.curves).to_sem_mesh(self.comm, lx=lx)
+        nelv = nmsh.nelv
+        flabel = self.report.facet_labels[order]
 
         mask = facet_gll_mask(lx)
         scal = np.zeros((nelv, lx**3), dtype=np.double)

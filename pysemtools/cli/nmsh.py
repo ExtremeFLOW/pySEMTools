@@ -186,6 +186,14 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     comm = MPI.COMM_WORLD
+    if comm.Get_size() > 1:
+        if comm.Get_rank() == 0:
+            print(
+                "Error: the nmsh tools work on the whole mesh and run on a single rank; "
+                f"launch pysemtools_nmsh with one MPI rank (got {comm.Get_size()})",
+                file=sys.stderr,
+            )
+        return 1
     try:
         return args.func(args, comm)
     except (ValueError, RuntimeError, ImportError, OSError) as ex:

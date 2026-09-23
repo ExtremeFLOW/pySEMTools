@@ -13,6 +13,8 @@ from mpi4py import MPI
 
 from ..monitoring.logger import Logger
 from ..datatypes.nmsh import NmshMesh
+from ..datatypes.re2 import Re2Mesh
+from .utils import require_single_rank
 from ..io.nmsh import (
     EL_DT,
     ZONE_DT,
@@ -23,7 +25,7 @@ from ..io.nmsh import (
     ZONE_LABELLED,
     NmshFormatError,
 )
-from ..io.re2 import RE2_TO_NEKO_FACET, read_re2, bc_type_str
+from ..io.re2 import RE2_TO_NEKO_FACET, bc_type_str
 from .topology import deduplicate_points
 
 __all__ = ["re2_to_nmsh", "classify_boundary_conditions", "merge_periodic", "aggregate_curves"]
@@ -244,28 +246,32 @@ def aggregate_curves(curves):
     return out, False
 
 
-def re2_to_nmsh(re2_fname, nmsh_fname=None, periodic_tol=None, comm=None):
+def re2_to_nmsh(re2, nmsh_fname=None, periodic_tol=None, comm=None):
     """
     Convert a NEKTON ``.re2`` mesh to a Neko ``.nmsh`` mesh.
 
+    The point numbering follows the order of first appearance in the file
+    and the periodic merge is sequential, so the conversion works on the
+    whole mesh and runs on a single rank.
+
     Parameters
     ----------
-    re2_fname : str
-        Input ``.re2`` file.
+    re2 : str or Re2Mesh
+        Input ``.re2`` file, or a replicated :class:`pysemtools.datatypes.re2.Re2Mesh`.
     nmsh_fname : str, optional
-        Output ``.nmsh`` file. Default replaces the ``.re2`` extension.
+        Output ``.nmsh`` file. Default replaces the ``.re2`` extension of an
+        input file; nothing is written when None is given with an ``Re2Mesh``.
     periodic_tol : float, optional
         Tolerance for matching periodic corners. Default is read from the
         ``NEKO_PERIODIC_TOL`` environment variable or ``1e-7``.
     comm : MPI.Comm, optional
-        Communicator used for logging. Default is ``MPI.COMM_WORLD``.
+        Communicator used for logging, which must have a single rank.
+        Default is ``MPI.COMM_WORLD``.
 
     Returns
     -------
     NmshMesh
-        The converted mesh, replicated on every rank, which has also been
-        written to ``nmsh_fname`` by rank 0. The point numbering needs the
-        whole mesh, so the conversion itself runs on every rank.
+        The converted mesh, which has also been written to ``nmsh_fname``.
 
     Examples
     --------
@@ -274,24 +280,30 @@ def re2_to_nmsh(re2_fname, nmsh_fname=None, periodic_tol=None, comm=None):
     """
     if comm is None:
         comm = MPI.COMM_WORLD
+    require_single_rank(comm, "re2_to_nmsh")
     log = Logger(comm=comm, module_name="re2_to_nmsh")
-    if nmsh_fname is None:
-        base, ext = os.path.splitext(re2_fname)
-        nmsh_fname = (base if ext == ".re2" else re2_fname) + ".nmsh"
     if periodic_tol is None:
         periodic_tol = default_periodic_tolerance()
 
     log.tic()
-    log.write("info", f"Reading {re2_fname}")
-    re2 = read_re2(re2_fname)
+    inputs = ()
+    if isinstance(re2, str):
+        if nmsh_fname is None:
+            base, ext = os.path.splitext(re2)
+            nmsh_fname = (base if ext == ".re2" else re2) + ".nmsh"
+        inputs = (re2,)
+        re2 = Re2Mesh.from_file(re2)
+    elif re2.is_distributed:
+        re2 = re2.gather()
     nelv = re2.nelv
+    xyz = re2.corner_coordinates
     log.write("info", f"{nelv} hex elements (format {re2.version})")
 
     log.write("info", "De-duplicating points")
-    vid, nuniq = deduplicate_points(re2.xyz)
+    vid, nuniq = deduplicate_points(xyz)
     log.write("info", f"{nuniq} unique points")
     coords = np.empty((nuniq, 3), dtype=np.float64)
-    coords[vid.reshape(-1).astype(np.int64) - 1] = re2.xyz.reshape(-1, 3)
+    coords[vid.reshape(-1).astype(np.int64) - 1] = xyz.reshape(-1, 3)
 
     log.write("info", "Classifying boundary conditions and merging periodic points")
     z_e, z_f, z_lbl, pairs = classify_boundary_conditions(nelv, re2.bcs)
@@ -308,7 +320,7 @@ def re2_to_nmsh(re2_fname, nmsh_fname=None, periodic_tol=None, comm=None):
     elems = np.empty(nelv, dtype=EL_DT)
     elems["id"] = np.arange(1, nelv + 1, dtype=np.int32)
     elems["v"]["idx"] = vid
-    elems["v"]["xyz"] = re2.xyz
+    elems["v"]["xyz"] = xyz
 
     zp = np.zeros(len(pairs), dtype=ZONE_DT)
     for i, (el, f, pe, pf) in enumerate(pairs):
@@ -325,7 +337,8 @@ def re2_to_nmsh(re2_fname, nmsh_fname=None, periodic_tol=None, comm=None):
     zl["t"] = ZONE_LABELLED
 
     nmsh = NmshMesh(elems, np.concatenate([zp, zl]), curves_out)
-    nmsh.write(nmsh_fname, inputs=(re2_fname,), comm=comm)
+    if nmsh_fname is not None:
+        nmsh.write(nmsh_fname, inputs=inputs)
     log.write(
         "info",
         f"{len(pairs)} periodic + {z_e.size} labelled boundary facets, "
