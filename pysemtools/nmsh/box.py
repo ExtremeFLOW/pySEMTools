@@ -103,7 +103,7 @@ def generate_box(
     periodic=(False, False, False),
     distributions=("uniform", "uniform", "uniform"),
     direct=False,
-    chunk=1 << 20,
+    chunk=2**20,
     comm=None,
 ):
     """
