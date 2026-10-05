@@ -10,7 +10,7 @@ The most prominent features of the packages are the following:
 * **Reduced-order modeling**: Objects to perform parallel and streaming proper orthogonal decomposition (POD).
 * **Data compression/streaming**: Through the use of ADIOS2 [@adios2], a set of interfaces is available to perform data compression or to connect Python scripts to running simulations to perform in-situ data processing. 
 * **Visualization**: Given that the data is available in Python, visualizations can be performed from readily available packages. 
-* **Neko mesh files**: Tools to read, write, check, partition, generate and convert the `.nmsh` mesh files used by Neko, without needing a Neko build. Also available from the command line as `pysemtools_nmsh`.
+* **Neko mesh files**: Tools to read, write, check, partition and generate the `.nmsh` mesh files used by Neko, without needing a Neko build. Also available from the command line as `pysemtools_nmsh`.
 * **Format conversion**: Conversion between the file formats known to the package, such as NEKTON `.re2` and Neko `.nmsh` meshes and Nek5000 field files, also available from the command line as `pysemtools_convert`.
 
 
@@ -160,7 +160,6 @@ pysemtools_convert --list                                        # available con
 pysemtools_nmsh check box.nmsh --jacobian       # validate a mesh and report sizes, zones and quality
 pysemtools_nmsh partition box.nmsh 8            # write box_8.nmsh, reordered for an 8-rank run
 pysemtools_nmsh genbox 0 1 0 1 0 1 8 8 8 -o box.nmsh
-pysemtools_nmsh rea2nbin hemi.re2               # convert a NEKTON .re2 mesh
 ```
 Run `pysemtools_nmsh <command> --help` for all options. The `metis` partitioning backend needs `pymetis`, which is installed with `pip install extremeflow-pysemtools[nmsh]`.
 

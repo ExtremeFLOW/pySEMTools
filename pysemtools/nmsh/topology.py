@@ -2,18 +2,17 @@
 Topological operations on the vertex ids of a hexahedral mesh.
 
 The functions in this module work on the (nelv, 8) array of global point ids
-stored in a ``.nmsh`` file. They de-duplicate points, apply Neko's periodic
-merges, count unique faces and edges and build the element dual graph used
-by the partitioners. Everything is vectorised numpy and sort based, so the
-memory footprint scales with the number of element corners.
+stored in a ``.nmsh`` file. They apply Neko's periodic merges, count unique
+faces and edges and build the element dual graph used by the partitioners.
+Everything is vectorised numpy and sort based, so the memory footprint
+scales with the number of element corners.
 """
 
 import numpy as np
 
-from ..io.nmsh import FACE_VERTICES, EDGE_VERTICES, NmshFormatError, ZONE_PERIODIC
+from ..io.nmsh import FACE_VERTICES, EDGE_VERTICES, ZONE_PERIODIC
 
 __all__ = [
-    "deduplicate_points",
     "periodic_min_merge",
     "periodic_replace_merge",
     "compress_ids",
@@ -22,45 +21,6 @@ __all__ = [
     "skin",
     "dual_graph",
 ]
-
-
-def deduplicate_points(xyz):
-    """
-    Assign a global id to each distinct corner coordinate.
-
-    Ids are 1-based and follow the order of first appearance. Coordinates are
-    compared bit-exactly as float64 triples, which matches the point table of
-    Neko's ``.re2`` reader.
-
-    Parameters
-    ----------
-    xyz : ndarray
-        Corner coordinates, shape (nelv, 8, 3), float64.
-
-    Returns
-    -------
-    vid : ndarray
-        Point ids, shape (nelv, 8), int32.
-    n_unique : int
-        Number of distinct points.
-
-    Notes
-    -----
-    The corners are viewed as 24-byte keys and sorted, so the transient
-    memory cost is roughly 45 bytes per corner.
-    """
-    n8 = xyz.shape[0] * 8
-    flat = np.ascontiguousarray(xyz, dtype=np.float64).reshape(n8, 3)
-    keys = flat.view([("", "V24")]).ravel()
-    _, first, inverse = np.unique(keys, return_index=True, return_inverse=True)
-    rank = np.empty(first.size, dtype=np.int64)
-    rank[np.argsort(first, kind="stable")] = np.arange(first.size)
-    vid = (rank[inverse] + 1).reshape(-1, 8)
-    if first.size > np.iinfo(np.int32).max:
-        raise NmshFormatError(
-            "More than 2**31 unique points, the .nmsh format stores 32-bit point ids"
-        )
-    return vid.astype(np.int32), int(first.size)
 
 
 def periodic_min_merge(vidx, zones, pos_of_elid):

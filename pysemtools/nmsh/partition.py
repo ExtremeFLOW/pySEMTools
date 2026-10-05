@@ -15,12 +15,12 @@ from mpi4py import MPI
 from ..monitoring.logger import Logger
 from ..datatypes.nmsh import NmshMesh
 from ..io.nmsh import ZONE_PERIODIC, ZONE_LABELLED
-from .utils import require_single_rank
+from ..comm.utils import require_single_rank
+from ..comm.distribution import linear_sizes
 from .topology import periodic_min_merge, compress_ids, dual_graph
 
 __all__ = [
     "NmshPartitioner",
-    "neko_linear_sizes",
     "spectral_partition",
     "metis_partition",
     "geometric_partition",
@@ -28,29 +28,6 @@ __all__ = [
     "weighted_cut",
     "reorder_mesh",
 ]
-
-
-def neko_linear_sizes(nelv, nparts):
-    """
-    Per-rank element counts of Neko's linear distribution.
-
-    Parameters
-    ----------
-    nelv : int
-        Number of elements.
-    nparts : int
-        Number of ranks.
-
-    Returns
-    -------
-    ndarray
-        Element count of each rank, shape (nparts,). The first
-        ``nelv % nparts`` ranks get one extra element.
-    """
-    base, rem = divmod(nelv, nparts)
-    sizes = np.full(nparts, base, dtype=np.int64)
-    sizes[:rem] += 1
-    return sizes
 
 
 def _share(nelv, nparts, base, q1):
@@ -190,7 +167,7 @@ def spectral_partition(adjacency, nelv, nparts, kmodes=4, log=None):
     This is the algorithm of Nek5000's ``genmap`` with scipy eigensolvers.
     At every level the left sub-tree receives exactly the sum of the linear
     shares of its ranks, so the final part sizes match
-    :func:`neko_linear_sizes`. Among the ``kmodes`` lowest Fiedler-like
+    :func:`pysemtools.comm.distribution.linear_sizes`. Among the ``kmodes`` lowest Fiedler-like
     modes the one with the smallest cut that keeps both sides connected is
     chosen; if none does, a region growing split is used instead.
 
@@ -323,7 +300,7 @@ def metis_partition(adjacency, nelv, nparts, log=None):
             f"METIS produced only {np.unique(part).size} non-empty parts of {nparts} "
             "requested; use the spectral or geometric backend for this nparts/nelv ratio"
         )
-    return repair_sizes(adjacency, part, neko_linear_sizes(nelv, nparts), log=log)
+    return repair_sizes(adjacency, part, linear_sizes(nelv, nparts), log=log)
 
 
 def repair_sizes(adjacency, part, target, log=None):
@@ -342,7 +319,8 @@ def repair_sizes(adjacency, part, target, log=None):
     part : ndarray
         Partition id of each element.
     target : ndarray
-        Required size of each part, see :func:`neko_linear_sizes`.
+        Required size of each part, see
+        :func:`pysemtools.comm.distribution.linear_sizes`.
     log : Logger, optional
         Logger for reporting the number of moved elements.
 
@@ -601,7 +579,7 @@ class NmshPartitioner:
             part = geometric_partition(self.nmsh.centroids(), nelv, nparts)
 
         sizes = np.bincount(part, minlength=nparts)
-        want = neko_linear_sizes(nelv, nparts)
+        want = linear_sizes(nelv, nparts)
         if not np.array_equal(sizes, want):
             raise RuntimeError(
                 f"Internal error: block sizes {sizes} do not match Neko's linear "

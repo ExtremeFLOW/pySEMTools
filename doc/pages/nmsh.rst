@@ -10,8 +10,9 @@ eight corner vertices per element with their global point ids, the boundary zone
 edges. The two are bridged by :meth:`~pysemtools.datatypes.nmsh.NmshMesh.to_sem_mesh`, which
 evaluates the straight-sided geometry at the GLL points.
 
-The tools reproduce the output of Neko's own ``genmeshbox``, ``rea2nbin``, ``mesh_checker`` and
-``prepart`` byte for byte where that is meaningful.
+The tools reproduce the output of Neko's own ``genmeshbox``, ``mesh_checker`` and ``prepart``
+byte for byte where that is meaningful. Converting NEKTON ``.re2`` meshes to ``.nmsh``, the job of
+Neko's ``rea2nbin``, is covered by :doc:`convert`.
 
 Parallelism
 ~~~~~~~~~~~
@@ -23,10 +24,9 @@ MPI-IO. Zone and curve records are handed to the rank that owns their element. A
 ``NmshMesh`` therefore has a local ``nelv`` and a global ``glb_nelv``, like ``Mesh``, and
 ``to_sem_mesh`` gives a ``Mesh`` distributed the same way.
 
-The tools in this page are a different matter. The face and edge counts of the checker, the graph
-partitioners and the first-appearance point numbering of the converter all need the whole mesh at
-once, so ``NmshChecker``, ``NmshPartitioner`` and ``re2_to_nmsh`` run on a single rank and refuse
-to start otherwise, as does the ``pysemtools_nmsh`` command. They work on replicated meshes, which
+The tools in this page are a different matter. The face and edge counts of the checker and the
+graph partitioners need the whole mesh at once, so ``NmshChecker`` and ``NmshPartitioner`` run on
+a single rank and refuse to start otherwise, as does the ``pysemtools_nmsh`` command. They work on replicated meshes, which
 is what a read without a communicator gives and what
 :meth:`~pysemtools.datatypes.nmsh.NmshMesh.gather` returns.
 
@@ -41,7 +41,6 @@ one sub command per tool:
     pysemtools_nmsh check box.nmsh --jacobian --write-zone-indices
     pysemtools_nmsh partition box.nmsh 8 --backend spectral
     pysemtools_nmsh genbox 0 1 0 1 0 1 8 8 8 .true. .false. .false. -o box.nmsh
-    pysemtools_nmsh rea2nbin hemi.re2
 
 Run ``pysemtools_nmsh <command> --help`` for the options of each tool. The ``metis`` partitioning
 backend needs ``pymetis`` and large spectral partitions benefit from ``pyamg``; both are installed
@@ -72,12 +71,10 @@ Partitioning a mesh
     :members:
     :exclude-members: __weakref__ __dict__
 
-Generating and converting meshes
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Generating a mesh
+~~~~~~~~~~~~~~~~~
 
 .. autofunction :: pysemtools.nmsh.box.generate_box
-
-.. autofunction :: pysemtools.nmsh.convert.re2_to_nmsh
 
 File layer
 ~~~~~~~~~~

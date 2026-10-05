@@ -20,18 +20,18 @@ from pysemtools.nmsh import (
     NmshChecker,
     NmshPartitioner,
     generate_box,
-    re2_to_nmsh,
-    neko_linear_sizes,
     face_multiplicity,
     count_edges,
     skin,
 )
-from pysemtools.io.nmsh import VERTEX_IJK, EL_DT, ZONE_DT
+from pysemtools.io.nmsh import VERTEX_IJK
 from pysemtools.io.re2 import RE2_TO_NEKO_FACET
 from pysemtools.datatypes.corner_mesh_geometry import gll_nodes, gll_coordinates, min_jacobian
 from pysemtools.datatypes import Coef
 from pysemtools.io.ppymech.neksuite import preadnek
 from pysemtools.cli.nmsh import main as nmsh_cli
+from pysemtools.convert import re2_to_nmsh
+from pysemtools.comm import linear_sizes
 
 #==============================================================================
 
@@ -53,7 +53,8 @@ def expected_sizes(nel, periodic):
 def write_re2(fname, bounds, nel):
     """
     Write a NEKTON .re2 (#v002) of a box with wall BCs on all faces of the
-    first element and periodic BCs between the x-min and x-max faces.
+    first element and periodic BCs between the x-min and x-max faces. The type
+    fields are blank padded, as the NEKTON tools write them.
     """
     x0, x1, y0, y1, z0, z1 = bounds
     nx, ny, nz = nel
@@ -88,7 +89,7 @@ def write_re2(fname, bounds, nel):
             bcs.append((e + 1, neko_to_re2[5], (0, 0, 0, 0, 7), b"MSH"))
         if ez == nz - 1:
             bcs.append((e + 1, neko_to_re2[6], (0, 0, 0, 0, 0), b"O"))
-    bc_arr = np.array(bcs, dtype=bc_dt)
+    bc_arr = np.array([(e, f, d, t.ljust(8)) for e, f, d, t in bcs], dtype=bc_dt)
     with open(fname, "wb") as f:
         f.write(hdr)
         np.float32(6.54321).tofile(f)
@@ -184,14 +185,14 @@ def test_partition(tmp_path, backend, nparts):
 
     partitioner = NmshPartitioner(comm, nmsh)
     part = partitioner.partition(nparts, backend=backend)
-    assert np.array_equal(np.bincount(part, minlength=nparts), neko_linear_sizes(nmsh.nelv, nparts))
+    assert np.array_equal(np.bincount(part, minlength=nparts), linear_sizes(nmsh.nelv, nparts))
 
     partitioner.reordered_mesh().write(out, comm=comm)
     reordered = NmshMesh.from_file(out, comm=comm)
 
     # Ids are renumbered 1..nelv and the linear read reproduces the partition
     assert np.array_equal(reordered.element_ids, np.arange(1, nmsh.nelv + 1))
-    sizes = neko_linear_sizes(nmsh.nelv, nparts)
+    sizes = linear_sizes(nmsh.nelv, nparts)
     offsets = np.concatenate(([0], np.cumsum(sizes)))
     order = np.argsort(part, kind="stable")
     for r in range(nparts):
@@ -303,37 +304,17 @@ def test_cli(tmp_path):
     assert os.path.isfile(str(tmp_path / "cli_box_4.nmsh"))
     assert nmsh_cli(["check", str(tmp_path / "cli_box_4.nmsh")]) == 0
 
-    re2 = str(tmp_path / "cli.re2")
-    write_re2(re2, BOUNDS, NEL)
-    assert nmsh_cli(["rea2nbin", re2]) == 0
-    assert os.path.isfile(str(tmp_path / "cli.nmsh"))
+    # Conversion moved to pysemtools_convert
+    with pytest.raises(SystemExit):
+        nmsh_cli(["rea2nbin", str(tmp_path / "cli.re2")])
 
     # Nonexistent input is an error, not a traceback
     assert nmsh_cli(["check", str(tmp_path / "missing.nmsh")]) == 1
 
 
-def test_re2_conversion_matches_neko(tmp_path):
+def test_check_neko_mesh():
 
-    # hemi.nmsh was written by Neko's Fortran rea2nbin from hemi.re2. The two files must agree
-    # byte for byte except in the partner element and point ids of labelled zones, which Neko
-    # leaves uninitialised and this converter writes as zeros.
-    out = str(tmp_path / "hemi.nmsh")
-    re2_to_nmsh("examples/data/hemi.re2", out, comm=comm)
-
-    with open(out, "rb") as f1, open("examples/data/hemi.nmsh", "rb") as f2:
-        mine, neko = f1.read(), f2.read()
-    assert len(mine) == len(neko)
-
-    nelv = int(np.frombuffer(mine[:4], "<i4")[0])
-    off = 8 + nelv * EL_DT.itemsize
-    assert mine[: off + 4] == neko[: off + 4]  # header and element section
-    nzones = int(np.frombuffer(mine[off : off + 4], "<i4")[0])
-    z_mine = np.frombuffer(mine[off + 4 : off + 4 + nzones * ZONE_DT.itemsize], ZONE_DT)
-    z_neko = np.frombuffer(neko[off + 4 : off + 4 + nzones * ZONE_DT.itemsize], ZONE_DT)
-    for key in ("e", "f", "p_f", "t"):
-        assert np.array_equal(z_mine[key], z_neko[key])
-    assert mine[off + 4 + nzones * ZONE_DT.itemsize :] == neko[off + 4 + nzones * ZONE_DT.itemsize :]
-
-    report = NmshChecker(comm, NmshMesh.from_file(out, comm)).check(jacobian=True)
+    # hemi.nmsh was written by Neko's Fortran rea2nbin; the checker must accept it as is
+    report = NmshChecker(comm, NmshMesh.from_file("examples/data/hemi.nmsh", comm)).check(jacobian=True)
     assert report.passed
     assert report.nelv == 2042 and int(report.labelled_counts.sum()) == 1232

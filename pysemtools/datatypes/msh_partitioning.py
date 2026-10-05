@@ -10,7 +10,7 @@ from . import MeshConnectivity
 from .msh import Mesh
 from .field import Field, FieldRegistry
 from ..comm.router import Router
-from ..comm.distribution import linear_distribution
+from ..comm.distribution import linear_sizes
 from ..monitoring.logger import Logger
 
 __all__ = ['MeshPartitioner']
@@ -252,13 +252,7 @@ def load_balanced_linear_map(
         Number of points each processor should have
     """
 
-    nelv = []
-    offset_el = []
-    n = []
-    for pe_rank in range(comm.Get_size()):
-        nelv_, offset_el_ = linear_distribution(glb_nelv, comm, rank=pe_rank)
-        nelv.append(np.int64(nelv_))
-        offset_el.append(np.int64(offset_el_))
-        n.append(np.int64(lxyz * nelv_))
+    nelv = linear_sizes(glb_nelv, comm.Get_size())
+    offset_el = np.cumsum(nelv) - nelv
 
-    return nelv, offset_el, n
+    return list(nelv), list(offset_el), list(lxyz * nelv)

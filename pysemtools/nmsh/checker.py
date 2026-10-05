@@ -18,7 +18,7 @@ from ..io.ppymech.neksuite import pynekwrite
 from ..monitoring.logger import Logger
 from ..datatypes.nmsh import NmshMesh
 from ..io.nmsh import MAX_ZONE_LABELS
-from .utils import require_single_rank
+from ..comm.utils import require_single_rank
 from .topology import periodic_replace_merge, face_multiplicity, count_edges
 from ..datatypes.corner_mesh_geometry import min_jacobian, facet_gll_mask
 

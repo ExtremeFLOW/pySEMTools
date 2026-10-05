@@ -9,7 +9,7 @@ the parallel readers and writers of this package.
 
 import numpy as np
 
-__all__ = ["linear_distribution", "linear_owner"]
+__all__ = ["linear_distribution", "linear_sizes", "linear_owner"]
 
 
 def linear_distribution(glb_n, comm, rank=None):
@@ -43,6 +43,32 @@ def linear_distribution(glb_n, comm, rank=None):
     n = base + (1 if rank < rem else 0)
     offset = rank * base + min(rank, rem)
     return n, offset
+
+
+def linear_sizes(glb_n, size):
+    """
+    Block sizes of all ranks in a linear distribution.
+
+    Element ``k`` is what :func:`linear_distribution` returns as the number of
+    items of rank ``k``. The offsets of the blocks follow as
+    ``np.cumsum(sizes) - sizes``.
+
+    Parameters
+    ----------
+    glb_n : int
+        Global number of items.
+    size : int
+        Number of ranks.
+
+    Returns
+    -------
+    ndarray
+        Number of items of each rank, shape (size,), int64.
+    """
+    base, rem = divmod(int(glb_n), size)
+    sizes = np.full(size, base, dtype=np.int64)
+    sizes[:rem] += 1
+    return sizes
 
 
 def linear_owner(index, glb_n, size):

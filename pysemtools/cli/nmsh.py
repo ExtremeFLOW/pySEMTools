@@ -66,14 +66,6 @@ def genbox(args, comm):
     return 0
 
 
-def rea2nbin(args, comm):
-    """Convert a NEKTON .re2 mesh to .nmsh."""
-    from pysemtools.nmsh import re2_to_nmsh  # pylint: disable=import-outside-toplevel
-
-    re2_to_nmsh(args.re2, args.output, periodic_tol=args.periodic_tol, comm=comm)
-    return 0
-
-
 def build_parser():
     """
     Build the argument parser with one sub command per tool.
@@ -85,7 +77,8 @@ def build_parser():
     """
     parser = argparse.ArgumentParser(
         prog="pysemtools_nmsh",
-        description="Tools for Neko .nmsh mesh files: validate, partition, generate and convert.",
+        description="Tools for Neko .nmsh mesh files: validate, partition and generate. "
+        "Use pysemtools_convert to convert meshes from other formats.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -143,17 +136,6 @@ def build_parser():
     )
     p.add_argument("-o", "--output", default="box.nmsh", help="output .nmsh (default box.nmsh)")
     p.set_defaults(func=genbox)
-
-    p = sub.add_parser("rea2nbin", help="convert a NEKTON .re2 mesh to .nmsh")
-    p.add_argument("re2", help="input .re2")
-    p.add_argument("output", nargs="?", default=None, help="output .nmsh (default <base>.nmsh)")
-    p.add_argument(
-        "--periodic-tol",
-        type=float,
-        default=None,
-        help="tolerance for matching periodic corners (default NEKO_PERIODIC_TOL or 1e-7)",
-    )
-    p.set_defaults(func=rea2nbin)
     return parser
 
 
@@ -163,8 +145,9 @@ def main(argv=None):
 
     The tools are available as sub commands: ``check`` validates a mesh and reports its sizes,
     zones and quality; ``partition`` writes a reordered mesh whose contiguous element blocks are the
-    partitions Neko will read; ``genbox`` generates a box mesh; ``rea2nbin`` converts a NEKTON .re2
-    mesh. Run ``pysemtools_nmsh <command> --help`` for the options of each tool.
+    partitions Neko will read; ``genbox`` generates a box mesh. Run
+    ``pysemtools_nmsh <command> --help`` for the options of each tool. Meshes in other formats are
+    converted with ``pysemtools_convert``.
 
     Parameters
     ----------
@@ -181,7 +164,6 @@ def main(argv=None):
     >>> pysemtools_nmsh check box.nmsh --jacobian
     >>> pysemtools_nmsh partition box.nmsh 8 --backend metis
     >>> pysemtools_nmsh genbox 0 1 0 1 0 1 8 8 8 .true. .false. .false. -o box.nmsh
-    >>> pysemtools_nmsh rea2nbin hemi.re2
     """
     parser = build_parser()
     args = parser.parse_args(argv)
