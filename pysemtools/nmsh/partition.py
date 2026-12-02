@@ -43,7 +43,8 @@ def weighted_cut(adjacency, part):
     Parameters
     ----------
     adjacency : scipy.sparse matrix
-        Weighted element dual graph, see :func:`pysemtools.datatypes.corner_mesh_topology.dual_graph`.
+        Weighted element dual graph, see
+        :func:`pysemtools.datatypes.corner_mesh_topology.dual_graph`.
     part : ndarray
         Partition id of each element.
 
