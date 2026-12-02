@@ -1,12 +1,10 @@
 """
 Generation of box meshes in the ``.nmsh`` format.
 
-This reproduces Neko's ``genmeshbox`` tool: same element and point
-numbering, same zone marking order and same handling of periodic directions.
-The grid lines are computed in closed form rather than by summing the
-element lengths, so the coordinates can differ from ``genmeshbox`` at
-round-off level. The output is streamed in chunks, so the memory footprint is
-independent of the number of elements.
+Elements and points are numbered lexicographically, x fastest, and the grid
+lines in each direction are uniform or read from a distribution file. The
+output is streamed in chunks, so the memory footprint is independent of the
+number of elements.
 """
 
 from collections.abc import Callable, Sequence
@@ -34,9 +32,9 @@ def read_distribution_file(path: str, n: int) -> np.ndarray:
     """
     Read ``n + 1`` grid-line coordinates from a box generator distribution file.
 
-    This follows Neko's ``csv_file_read_vector``: if the file has more than
-    one line the first is treated as a header and skipped, and commas, spaces
-    and newlines all act as separators.
+    If the file has more than one line the first is treated as a header and
+    skipped, and commas, spaces and newlines all act as separators. This
+    accepts the distribution files written for Neko's box generator.
 
     Parameters
     ----------
@@ -172,7 +170,7 @@ def generate_box(
         return (1 + ex + ey * nx + ez * nx * ny).astype(np.int32)
 
     def face_elems(face: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """(ex, ey, ez) of the elements on box face 1..6, in genmeshbox marking order."""
+        """(ex, ey, ez) of the elements on box face 1..6, in the order their zones are written."""
         if face <= 2:
             a = np.repeat(np.arange(ny), nz)
             b = np.tile(np.arange(nz), ny)

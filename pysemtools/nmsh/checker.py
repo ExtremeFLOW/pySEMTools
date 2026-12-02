@@ -1,11 +1,11 @@
 """
 Validation and diagnostics of ``.nmsh`` meshes.
 
-The :class:`NmshChecker` reproduces the report of Neko's ``mesh_checker``
-tool: mesh sizes after the periodic merge, zone statistics, unlabelled
-external faces and, optionally, a Jacobian check of the straight-sided
-geometry. It can also write the boundary labels as a field file for
-visualisation, using the regular field writer of the package.
+The :class:`NmshChecker` validates a mesh and reports its sizes after the
+periodic merge, zone statistics, unlabelled external faces and, optionally,
+a Jacobian check of the straight-sided geometry. It can also write the
+boundary labels as a field file for visualisation, using the regular field
+writer of the package.
 """
 
 import os
@@ -81,7 +81,7 @@ class MeshCheckReport:
 
     def summary_lines(self):
         """
-        The report as a list of text lines, mirroring Neko's ``mesh_checker``.
+        The report as a list of text lines.
 
         Returns
         -------
