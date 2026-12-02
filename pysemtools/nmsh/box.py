@@ -161,6 +161,9 @@ def generate_box(
 
     def merged_id(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> np.ndarray:
         """Periodic-merged id: the high boundary of a periodic direction wraps to 0."""
+
+        # For each value of a, put 0 if it is equal to nx and periodic in x, otherwise keep a.
+        # Same for the other two directions.
         a = np.where(a == nx, 0, a) if px else a
         b = np.where(b == ny, 0, b) if py else b
         c = np.where(c == nz, 0, c) if pz else c
