@@ -11,7 +11,9 @@ edges. The two are bridged by :meth:`~pysemtools.datatypes.nmsh.NmshMesh.to_sem_
 evaluates the straight-sided geometry at the GLL points.
 
 The tools reproduce the output of Neko's own ``genmeshbox``, ``mesh_checker`` and ``prepart``
-byte for byte where that is meaningful. Converting NEKTON ``.re2`` meshes to ``.nmsh``, the job of
+byte for byte where that is meaningful. The one deliberate difference is that the box generator
+computes its grid lines in closed form, so its coordinates can differ from ``genmeshbox`` at
+round-off level. Converting NEKTON ``.re2`` meshes to ``.nmsh``, the job of
 Neko's ``rea2nbin``, is covered by :doc:`convert`.
 
 Parallelism

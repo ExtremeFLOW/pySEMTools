@@ -1,9 +1,11 @@
 """
 Generation of box meshes in the ``.nmsh`` format.
 
-This reproduces Neko's ``genmeshbox`` tool byte for byte: same element and
-point numbering, same zone marking order and same handling of periodic
-directions. The output is streamed in chunks, so the memory footprint is
+This reproduces Neko's ``genmeshbox`` tool: same element and point
+numbering, same zone marking order and same handling of periodic directions.
+The grid lines are computed in closed form rather than by summing the
+element lengths, so the coordinates can differ from ``genmeshbox`` at
+round-off level. The output is streamed in chunks, so the memory footprint is
 independent of the number of elements.
 """
 
@@ -61,7 +63,7 @@ def read_distribution_file(path, n):
         raise ValueError(f"Cannot parse grid values in {path}") from ex
 
 
-def box_grid_lines(n, a0, a1, distribution="uniform", direct=False):
+def box_grid_lines(n, a0, a1, distribution="uniform"):
     """
     Grid-line coordinates along one direction of the box.
 
@@ -74,26 +76,17 @@ def box_grid_lines(n, a0, a1, distribution="uniform", direct=False):
     distribution : str, optional
         ``"uniform"`` or the path of a distribution file with ``n + 1``
         coordinates, see :func:`read_distribution_file`.
-    direct : bool, optional
-        If False (default), reproduce the current ``genmeshbox``: element
-        lengths first, then a cumulative sum. If True, use the closed form or
-        the verbatim file values, which is the pre-2024 behaviour.
 
     Returns
     -------
     ndarray
-        The ``n + 1`` coordinates.
+        The ``n + 1`` coordinates: ``a0 + k (a1 - a0) / n`` for a uniform
+        distribution, the values of the file otherwise.
     """
-    from_file = None
     if distribution != "uniform":
-        from_file = read_distribution_file(distribution, n)
-    if direct:
-        if from_file is None:
-            k = np.arange(n + 1, dtype=np.float64)
-            return a0 + ((a1 - a0) / float(n)) * k
-        return from_file
-    lengths = np.full(n, (a1 - a0) / float(n)) if from_file is None else np.diff(from_file)
-    return np.cumsum(np.concatenate(([a0], lengths)))
+        return read_distribution_file(distribution, n)
+    k = np.arange(n + 1, dtype=np.float64)
+    return a0 + ((a1 - a0) / float(n)) * k
 
 
 def generate_box(
@@ -102,7 +95,6 @@ def generate_box(
     nel,
     periodic=(False, False, False),
     distributions=("uniform", "uniform", "uniform"),
-    direct=False,
     chunk=2**20,
     comm=None,
 ):
@@ -124,9 +116,8 @@ def generate_box(
     periodic : sequence of bool, optional
         Periodicity in x, y and z. Default is no periodicity.
     distributions : sequence of str, optional
-        Per direction ``"uniform"`` or the path of a distribution file.
-    direct : bool, optional
-        Use the closed form grid lines, see :func:`box_grid_lines`.
+        Per direction ``"uniform"`` or the path of a distribution file, see
+        :func:`box_grid_lines`.
     chunk : int, optional
         Number of elements written per chunk. Default is 2**20.
     comm : MPI.Comm, optional
@@ -160,9 +151,9 @@ def generate_box(
 
     log.tic()
     log.write("info", f"Generating a {nx}x{ny}x{nz} box with {nel_total} elements")
-    gx = box_grid_lines(nx, x0, x1, distributions[0], direct)
-    gy = box_grid_lines(ny, y0, y1, distributions[1], direct)
-    gz = box_grid_lines(nz, z0, z1, distributions[2], direct)
+    gx = box_grid_lines(nx, x0, x1, distributions[0])
+    gy = box_grid_lines(ny, y0, y1, distributions[1])
+    gz = box_grid_lines(nz, z0, z1, distributions[2])
 
     def pt_id(a, b, c):
         """Raw lexicographic 1-based point id of grid node (a, b, c)."""

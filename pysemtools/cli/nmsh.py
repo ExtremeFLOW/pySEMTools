@@ -60,7 +60,6 @@ def genbox(args, comm):
         (args.nelx, args.nely, args.nelz),
         periodic=(args.px, args.py, args.pz),
         distributions=(args.dist_x, args.dist_y, args.dist_z),
-        direct=args.direct,
         comm=comm,
     )
     return 0
@@ -131,9 +130,6 @@ def build_parser():
     p.add_argument("--dist-x", default="uniform", help="'uniform' or a distribution file for x")
     p.add_argument("--dist-y", default="uniform", help="'uniform' or a distribution file for y")
     p.add_argument("--dist-z", default="uniform", help="'uniform' or a distribution file for z")
-    p.add_argument(
-        "--direct", action="store_true", help="closed-form grid lines (pre-2024 genmeshbox)"
-    )
     p.add_argument("-o", "--output", default="box.nmsh", help="output .nmsh (default box.nmsh)")
     p.set_defaults(func=genbox)
     return parser
