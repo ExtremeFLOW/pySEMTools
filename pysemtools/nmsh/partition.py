@@ -17,7 +17,7 @@ from ..datatypes.nmsh import NmshMesh
 from ..io.nmsh import ZONE_PERIODIC, ZONE_LABELLED
 from ..comm.utils import require_single_rank
 from ..comm.distribution import linear_sizes
-from .topology import periodic_min_merge, compress_ids, dual_graph
+from ..datatypes.corner_mesh_topology import periodic_min_merge, compress_ids, dual_graph
 
 __all__ = [
     "NmshPartitioner",
@@ -43,7 +43,7 @@ def weighted_cut(adjacency, part):
     Parameters
     ----------
     adjacency : scipy.sparse matrix
-        Weighted element dual graph, see :func:`pysemtools.nmsh.topology.dual_graph`.
+        Weighted element dual graph, see :func:`pysemtools.datatypes.corner_mesh_topology.dual_graph`.
     part : ndarray
         Partition id of each element.
 
@@ -526,9 +526,8 @@ class NmshPartitioner:
         if self.adjacency is None:
             self.log.tic()
             self.log.write("info", "Building element dual graph (periodic-merged)")
-            pos_of_elid = self.nmsh.element_positions()
             cell = compress_ids(
-                periodic_min_merge(self.nmsh.vertex_ids, self.nmsh.zones, pos_of_elid)
+                periodic_min_merge(self.nmsh.vertex_ids, *self.nmsh.periodic_targets())
             )
             self.adjacency = dual_graph(cell)
             self.log.toc()

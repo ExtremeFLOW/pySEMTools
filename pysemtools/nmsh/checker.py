@@ -19,7 +19,7 @@ from ..monitoring.logger import Logger
 from ..datatypes.nmsh import NmshMesh
 from ..io.nmsh import MAX_ZONE_LABELS
 from ..comm.utils import require_single_rank
-from .topology import periodic_replace_merge, face_multiplicity, count_edges
+from ..datatypes.corner_mesh_topology import periodic_replace_merge, face_multiplicity, count_edges
 from ..datatypes.corner_mesh_geometry import min_jacobian, facet_gll_mask
 
 __all__ = ["NmshChecker", "MeshCheckReport"]
@@ -233,7 +233,7 @@ class NmshChecker:
                 z7["p_f"].astype(np.int64), minlength=MAX_ZONE_LABELS + 1
             )
 
-        merged = periodic_replace_merge(vidx, nmsh.zones, self.pos_of_elid)
+        merged = periodic_replace_merge(vidx, *nmsh.periodic_targets())
         mult, report.nfaces = face_multiplicity(merged)
         report.nedges = count_edges(merged)
         report.nunlabelled = int(((mult == 1) & (ftype == 0)).sum())

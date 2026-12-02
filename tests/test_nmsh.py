@@ -20,10 +20,8 @@ from pysemtools.nmsh import (
     NmshChecker,
     NmshPartitioner,
     generate_box,
-    face_multiplicity,
-    count_edges,
-    skin,
 )
+from pysemtools.datatypes.corner_mesh_topology import face_multiplicity, count_edges, skin
 from pysemtools.io.nmsh import VERTEX_IJK
 from pysemtools.io.re2 import RE2_TO_NEKO_FACET
 from pysemtools.datatypes.corner_mesh_geometry import gll_nodes, gll_coordinates, min_jacobian

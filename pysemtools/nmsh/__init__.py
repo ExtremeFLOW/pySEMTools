@@ -12,15 +12,6 @@ as ``pysemtools_nmsh``.
 
 from ..datatypes.nmsh import NmshMesh
 from ..io.nmsh import NmshFormatError
-from .topology import (
-    periodic_min_merge,
-    periodic_replace_merge,
-    compress_ids,
-    face_multiplicity,
-    count_edges,
-    skin,
-    dual_graph,
-)
 from ..datatypes.corner_mesh_geometry import gll_coordinates, min_jacobian, to_sem_mesh
 from .checker import NmshChecker, MeshCheckReport
 from .partition import NmshPartitioner
@@ -29,13 +20,6 @@ from .box import generate_box
 __all__ = [
     "NmshMesh",
     "NmshFormatError",
-    "periodic_min_merge",
-    "periodic_replace_merge",
-    "compress_ids",
-    "face_multiplicity",
-    "count_edges",
-    "skin",
-    "dual_graph",
     "gll_coordinates",
     "min_jacobian",
     "to_sem_mesh",

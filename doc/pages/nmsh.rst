@@ -85,10 +85,4 @@ File layer
 .. automodule :: pysemtools.io.re2.re2_file
     :members:
 
-Lower level functions
-~~~~~~~~~~~~~~~~~~~~~
-
-.. automodule :: pysemtools.nmsh.topology
-    :members:
-
-The trilinear geometry at the GLL points is documented with the :doc:`NmshMesh data type <msh>`.
+The topological operations, such as the periodic merges and the element dual graph, and the trilinear geometry at the GLL points are documented with the :doc:`NmshMesh data type <msh>`.
