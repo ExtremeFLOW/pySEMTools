@@ -1,40 +1,21 @@
 Neko mesh files (nmsh)
 ----------------------
 
-PySEMTools works with the ``.nmsh`` mesh files read by Neko without needing a
-Neko build. The code follows the layout of the rest of the package: the file
-layer is in ``pysemtools.io.nmsh`` (and ``pysemtools.io.re2`` for NEKTON
-meshes), the in-memory mesh is the ``NmshMesh`` data type in
-``pysemtools.datatypes``, and the tools built on top of them live in
-``pysemtools.nmsh``. Where :doc:`Mesh <msh>` holds the GLL coordinates of a
-mesh that has been read from a field file,
-:class:`~pysemtools.datatypes.nmsh.NmshMesh` holds what the mesh file holds:
-eight corner vertices per element with their global point ids, the boundary
-zones and the curved edges. The two are bridged by
-:meth:`~pysemtools.datatypes.nmsh.NmshMesh.to_sem_mesh`, which evaluates the
-straight-sided geometry at the GLL points.
-
-The tools check meshes, partition them for a run and generate box meshes.
-Converting NEKTON ``.re2`` meshes to ``.nmsh`` is covered by :doc:`convert`.
+The tools in ``pysemtools.nmsh`` check the ``.nmsh`` mesh files read by Neko,
+partition them for a run and generate box meshes, without needing a Neko
+build. They work on the :class:`~pysemtools.datatypes.nmsh.NmshMesh` data
+type, which is documented together with its topology and geometry on the
+:doc:`mesh data types <msh>` page. Converting NEKTON ``.re2`` meshes to
+``.nmsh`` is covered by :doc:`convert`.
 
 Parallelism
 ~~~~~~~~~~~
 
-Reading and writing follow the same model as the field readers of the
-package. The elements of a file are distributed linearly over the ranks of
-the communicator, exactly as Neko distributes them when it reads the mesh, and
-every rank reads or writes its own contiguous block with collective MPI-IO.
-Zone and curve records are handed to the rank that owns their element. A
-distributed ``NmshMesh`` therefore has a local ``nelv`` and a global
-``glb_nelv``, like ``Mesh``, and ``to_sem_mesh`` gives a ``Mesh`` distributed
-the same way.
-
-The tools in this page are a different matter. The face and edge counts of
-the checker and the graph partitioners need the whole mesh at once, so
-``NmshChecker`` and ``NmshPartitioner`` run on a single rank and refuse to
-start otherwise, as does the ``pysemtools_nmsh`` command. They work on
-replicated meshes, which is what a read without a communicator gives and what
-:meth:`~pysemtools.datatypes.nmsh.NmshMesh.gather` returns.
+The face and edge counts of the checker and the graph partitioners need the
+whole mesh at once, so ``NmshChecker`` and ``NmshPartitioner`` run on a single
+rank and refuse to start otherwise, as does the ``pysemtools_nmsh`` command.
+They work on replicated meshes, which is what a read without a communicator
+gives and what :meth:`~pysemtools.datatypes.nmsh.NmshMesh.gather` returns.
 
 Command line interface
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -53,13 +34,6 @@ Run ``pysemtools_nmsh <command> --help`` for the options of each tool. The
 ``metis`` partitioning backend needs ``pymetis`` and large spectral partitions
 benefit from ``pyamg``; both are installed with the ``nmsh`` extra:
 ``pip install extremeflow-pysemtools[nmsh]``.
-
-Mesh file
-~~~~~~~~~
-
-.. autoclass :: pysemtools.datatypes.nmsh.NmshMesh
-    :members:
-    :exclude-members: __weakref__ __dict__
 
 Checking a mesh
 ~~~~~~~~~~~~~~~
@@ -83,16 +57,3 @@ Generating a mesh
 ~~~~~~~~~~~~~~~~~
 
 .. autofunction :: pysemtools.nmsh.box.generate_box
-
-File layer
-~~~~~~~~~~
-
-.. automodule :: pysemtools.io.nmsh.nmsh_file
-    :members:
-
-.. automodule :: pysemtools.io.re2.re2_file
-    :members:
-
-The topological operations, such as the periodic merges and the element dual
-graph, and the trilinear geometry at the GLL points are documented with the
-:doc:`NmshMesh data type <msh>`.
