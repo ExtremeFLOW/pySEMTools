@@ -123,9 +123,10 @@ monitoring
 nmsh
 ~~~~
 
-Tools for the ``.nmsh`` mesh files read by Neko: checking, partitioning, generating and converting them.
-The file readers are in ``pysemtools.io.nmsh`` and the ``NmshMesh`` data type in ``pysemtools.datatypes``.
-See :doc:`nmsh` for a guided description.
+Tools for the ``.nmsh`` mesh files read by Neko: checking, partitioning and
+generating them. The file readers are in ``pysemtools.io.nmsh`` and the
+``NmshMesh`` data type in ``pysemtools.datatypes``. See :doc:`nmsh` for a
+guided description.
 
 .. automodule :: pysemtools.nmsh
     :members:
