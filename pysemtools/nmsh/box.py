@@ -9,6 +9,8 @@ round-off level. The output is streamed in chunks, so the memory footprint is
 independent of the number of elements.
 """
 
+from collections.abc import Callable, Sequence
+
 import numpy as np
 from mpi4py import MPI
 
@@ -28,7 +30,7 @@ __all__ = ["generate_box", "box_grid_lines", "read_distribution_file"]
 OPPOSITE_FACET = np.array([2, 1, 4, 3, 6, 5], dtype=np.int64)
 
 
-def read_distribution_file(path, n):
+def read_distribution_file(path: str, n: int) -> np.ndarray:
     """
     Read ``n + 1`` grid-line coordinates from a box generator distribution file.
 
@@ -63,7 +65,7 @@ def read_distribution_file(path, n):
         raise ValueError(f"Cannot parse grid values in {path}") from ex
 
 
-def box_grid_lines(n, a0, a1, distribution="uniform"):
+def box_grid_lines(n: int, a0: float, a1: float, distribution: str = "uniform") -> np.ndarray:
     """
     Grid-line coordinates along one direction of the box.
 
@@ -90,14 +92,14 @@ def box_grid_lines(n, a0, a1, distribution="uniform"):
 
 
 def generate_box(
-    fname,
-    bounds,
-    nel,
-    periodic=(False, False, False),
-    distributions=("uniform", "uniform", "uniform"),
-    chunk=2**20,
-    comm=None,
-):
+    fname: str,
+    bounds: Sequence[float],
+    nel: Sequence[int],
+    periodic: Sequence[bool] = (False, False, False),
+    distributions: Sequence[str] = ("uniform", "uniform", "uniform"),
+    chunk: int = 2**20,
+    comm: MPI.Comm | None = None,
+) -> tuple[int, int]:
     """
     Generate a box mesh and write it as ``.nmsh``.
 
@@ -155,21 +157,21 @@ def generate_box(
     gy = box_grid_lines(ny, y0, y1, distributions[1])
     gz = box_grid_lines(nz, z0, z1, distributions[2])
 
-    def pt_id(a, b, c):
+    def pt_id(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> np.ndarray:
         """Raw lexicographic 1-based point id of grid node (a, b, c)."""
         return (1 + a + b * (nx + 1) + c * (nx + 1) * (ny + 1)).astype(np.int32)
 
-    def merged_id(a, b, c):
+    def merged_id(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> np.ndarray:
         """Periodic-merged id: the high boundary of a periodic direction wraps to 0."""
         a = np.where(a == nx, 0, a) if px else a
         b = np.where(b == ny, 0, b) if py else b
         c = np.where(c == nz, 0, c) if pz else c
         return pt_id(a, b, c)
 
-    def el_id(ex, ey, ez):
+    def el_id(ex: np.ndarray, ey: np.ndarray, ez: np.ndarray) -> np.ndarray:
         return (1 + ex + ey * nx + ez * nx * ny).astype(np.int32)
 
-    def face_elems(face):
+    def face_elems(face: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """(ex, ey, ez) of the elements on box face 1..6, in genmeshbox marking order."""
         if face <= 2:
             a = np.repeat(np.arange(ny), nz)
@@ -186,7 +188,7 @@ def generate_box(
         ez = np.full(a.size, 0 if face == 5 else nz - 1)
         return a, b, ez
 
-    def periodic_records(face):
+    def periodic_records(face: int) -> np.ndarray:
         ex, ey, ez = face_elems(face)
         p_ex, p_ey, p_ez = ex.copy(), ey.copy(), ez.copy()
         if face <= 2:
@@ -208,7 +210,7 @@ def generate_box(
         z["t"] = ZONE_PERIODIC
         return z
 
-    def labelled_records(face):
+    def labelled_records(face: int) -> np.ndarray:
         ex, ey, ez = face_elems(face)
         z = np.zeros(ex.size, dtype=ZONE_DT)
         z["e"] = el_id(ex, ey, ez)
@@ -240,7 +242,20 @@ def generate_box(
     return nel_total, nzones
 
 
-def _write_box(fname, nel_total, nx, ny, nz, gx, gy, gz, pt_id, zparts, chunk, log):
+def _write_box(
+    fname: str,
+    nel_total: int,
+    nx: int,
+    ny: int,
+    nz: int,
+    gx: np.ndarray,
+    gy: np.ndarray,
+    gz: np.ndarray,
+    pt_id: Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray],
+    zparts: list[np.ndarray],
+    chunk: int,
+    log: Logger,
+) -> None:
     """Stream the element records and the zone records of the box to disk."""
     nzones = sum(z.shape[0] for z in zparts)
     with open(fname, "wb") as f:
