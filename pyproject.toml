@@ -46,6 +46,10 @@ test = [
 dev = [
     "pre-commit",
 ]
+nmsh = [
+    "pymetis",
+    "pyamg",
+]
 torch = [
     "torch",
     "torchvision",
@@ -60,4 +64,5 @@ all = [
 pysemtools_index-files = "pysemtools.cli.index_files:main"
 pysemtools_visnek = "pysemtools.cli.visnek:main"
 pysemtools_extract_subdomain = "pysemtools.cli.extract_subdomain:main"
+pysemtools_nmsh = "pysemtools.cli.nmsh:main"
 pysemtools_convert = "pysemtools.cli.convert:main"

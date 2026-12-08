@@ -6,7 +6,7 @@ comm = MPI.COMM_WORLD
 import numpy as np
 
 # Import relevant modules
-from pysemtools.comm.distribution import linear_distribution, linear_owner
+from pysemtools.comm.distribution import linear_distribution, linear_sizes, linear_owner
 
 
 class FakeComm:
@@ -48,6 +48,17 @@ def test_linear_distribution_matches_reference():
             for rank in range(1, size):
                 n_prev, off_prev = linear_distribution(m, FakeComm(size, rank - 1))
                 assert offsets[rank] == off_prev + n_prev
+
+
+def test_linear_sizes_matches_distribution():
+
+    for m in (0, 1, 7, 64, 1000):
+        for size in (1, 3, 8, 100):
+            sizes = linear_sizes(m, size)
+            assert sizes.shape == (size,) and sizes.dtype == np.int64
+            offsets = np.cumsum(sizes) - sizes
+            for rank in range(size):
+                assert linear_distribution(m, FakeComm(size, rank)) == (sizes[rank], offsets[rank])
 
 
 def test_linear_owner_matches_distribution():
