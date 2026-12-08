@@ -291,6 +291,8 @@ def index_files_from_folder(
         Whether to include computed time intervals covered by each file in the JSON output.
     include_file_contents: bool
         Whether to include field metatdata inside each file in the JSON output.
+        This includes "lxyz", the points per element in each direction (lx, ly, lz),
+        stored in JSON as a list.
     overwrite : bool, optional
         Whether to overwrite existing files. If not provided, the user is prompted in case of  file name collision.
 
@@ -419,7 +421,8 @@ def index_files_from_folder(
             )
         
         if include_file_contents:
-            files[ftype][files_index[ftype]]["file_contents"] = {"mesh_fields" : header.nb_vars[0],
+            files[ftype][files_index[ftype]]["file_contents"] = {"lxyz" : tuple(header.orders),
+                                                                 "mesh_fields" : header.nb_vars[0],
                                                                  "velocity_fields" : header.nb_vars[1],
                                                                  "pressure_fields" : header.nb_vars[2],
                                                                  "temperature_fields" : header.nb_vars[3],
