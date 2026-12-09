@@ -268,6 +268,16 @@ def space_average_field_files(
 
     logger.write("info", f"Getting 2D slices")
     # Create a 2D sem arrays to hold averages
+    # The 3D arrays are (nelv, lz, ly, lx). The axis that we average disappears, and the two
+    # that are left are the plane of the slice. These are always put in the last two axes:
+    #   z: (nelv, lz, ly, lx) -> (n_slices, 1, ly, lx). The plane is x-y
+    #   y: (nelv, lz, ly, lx) -> (n_slices, 1, lz, lx). The plane is x-z
+    #   x: (nelv, lz, ly, lx) -> (n_slices, 1, lz, ly). The plane is y-z
+    # The axis of size 1 is needed to write the files. The Mesh and the writer expect
+    # (nelv, lz, ly, lx), and a file is 2D if lz = 1. So the size 1 must always be in axis 1,
+    # also when the direction we average is x or y.
+    # slice_shape has all slices in the rank. slice_shape_e is for those that the rank owns
+    # and writes, so the -1 becomes len(elements_i_own).
     if homogeneous_dir == "z":
         slice_shape = (rank_unique_centroids.shape[0], 1, msh.ly, msh.lx)
         slice_shape_e = (-1, 1, msh.ly, msh.lx)
@@ -335,6 +345,10 @@ def space_average_field_files(
     logger.write("info", f"Creating 2D mesh object on ranks that have them")
     comm_2d = comm.Split(color=1 if global_average else 0, key=comm.Get_rank())
     if global_average:
+        # Pick only the slices this rank owns, since these are the ones it writes.
+        # (n_slices, 1, n2, n1) -> (n_own, 1, n2, n1), where (n2, n1) is the plane of the slice.
+        # The writer reads this as (nelv, lz, ly, lx) with lz = 1. So in the file, x and y are
+        # the two coordinates of the plane, whatever the direction we averaged.
         x_2d_msh = x_2d[elements_i_own, :, :, :].reshape(slice_shape_e)
         y_2d_msh = y_2d[elements_i_own, :, :, :].reshape(slice_shape_e)
         z_2d_msh = np.zeros_like(x_2d_msh)
@@ -346,6 +360,9 @@ def space_average_field_files(
             x_, _ = GLL_pwts(nn)
             x_gll_ = np.flip(x_)
 
+            # The writer makes a 3D file if lz > 1. Thus, repeat the slice nn times in axis 1.
+            # (n_own, 1, n2, n1) -> (n_own, nn, n2, n1). The z coordinate of the copies are
+            # the quadrature nodes, reshaped to (1, nn, 1, 1) so that they vary in axis 1 only.
             x_2d_msh = np.tile(x_2d_msh, (1, nn, 1, 1))
             y_2d_msh = np.tile(y_2d_msh, (1, nn, 1, 1))
             z_2d_msh = np.tile(z_2d_msh, (1, nn, 1, 1))
@@ -445,10 +462,13 @@ def space_average_field_files(
 
             if global_average:
 
+                # The fields need the same shape as the mesh that is written.
+                # (n_slices, 1, n2, n1) -> (n_own, 1, n2, n1)
                 add_field = field_2d[elements_i_own, :, :, :].reshape(slice_shape_e)
 
                 if output_in_3d:
 
+                    # (n_own, 1, n2, n1) -> (n_own, nn, n2, n1)
                     add_field = np.tile(add_field, (1, nn, 1, 1))
 
                 if (field_key == "w") and not output_in_3d  :
@@ -534,63 +554,46 @@ def average_field_in_dir_local(
     rank_weights : np.ndarray
         Array of shape (nelv, 1, ly, lx) with the weights used to average
     """
-    # Sizes used below:
-    # nelv     : number of 3D elements in this rank
-    # n_slices : number of unique 2D elements (slices) in this rank
-    nelv = field.shape[0]
-    n_slices = avrg_field.shape[0]
+    # The average of each slice is sum(field * B) / sum(B), where B is the mass matrix. The
+    # sums go over all the points that collapse into the slice. We do them in two steps:
+    # Step 1 sums inside each 3D element, and step 2 sums the elements of the same stack.
+    # The sums are in double precision to avoid problems with single precision data.
 
-    # List the elements that are stacked on top of each slice.
-    # elements_in_slice[i] is the same as np.where(elem_to_unique_map == i)[0], but here we
-    # go through the map only once, instead of searching all of it again for every slice.
-    elements_in_slice = [[] for i in range(0, n_slices)]
-    for e in range(0, nelv):
-        elements_in_slice[elem_to_unique_map[e]].append(e)
+    # Step 1: Sum inside each element, along the homogeneous direction.
+    # The arrays are (nelv, lz, ly, lx), so the axis to sum, i.e. the one that disappears,
+    # depends on the direction we average:
+    #
+    #   homogeneous_dir   direction (axis)   (nelv, lz, ly, lx) becomes
+    #         z                 1                (nelv, ly, lx)
+    #         y                 2                (nelv, lz, lx)
+    #         x                 3                (nelv, lz, ly)
+    #
+    # nelv is the number of 3D elements in the rank. From here on there is no need to treat
+    # the directions differently. We call the two axes that are left (n2, n1).
+    b_elem = np.sum(np.float64(coef.B), axis=direction)  # (nelv, n2, n1)
+    f_elem = np.sum(np.float64(field) * coef.B, axis=direction)  # (nelv, n2, n1)
 
-    # Shape of the mass of a slice, b, once it is summed over the stack and the direction.
-    # The size 1 axes are kept so that it can be broadcast against the 3D elements.
-    if direction == 1:
-        b_shape = (1, 1, coef.B.shape[2], coef.B.shape[3])  # (1, 1, ly, lx)
-    elif direction == 2:
-        b_shape = (1, coef.B.shape[1], 1, coef.B.shape[3])  # (1, lz, 1, lx)
-    elif direction == 3:
-        b_shape = (1, coef.B.shape[1], coef.B.shape[2], 1)  # (1, lz, ly, 1)
+    # Step 2: Sum the elements that are in the same stack.
+    # There is one entry per slice, so the first axis goes from nelv to n_slices, which is
+    # avrg_field.shape[0]. The two axes of the plane, b_elem.shape[1:] = (n2, n1), stay.
+    b = np.zeros((avrg_field.shape[0],) + b_elem.shape[1:], dtype=np.float64)  # (n_slices, n2, n1)
+    num = np.zeros_like(b)  # (n_slices, n2, n1)
+    # elem_to_unique_map has shape (nelv,) and tells the slice of each element. np.add.at is
+    # the same as this loop, but faster:
+    #   for e in range(nelv):
+    #       b[elem_to_unique_map[e], :, :] += b_elem[e, :, :]
+    # Note that b[elem_to_unique_map] += b_elem would be wrong. If an index is repeated, i.e.
+    # if a stack has many elements, numpy would only add the last one.
+    np.add.at(b, elem_to_unique_map, b_elem)
+    np.add.at(num, elem_to_unique_map, f_elem)
 
-    # Shape of one slice. (ly, lx), (lz, lx) or (lz, ly) if the direction is 1, 2 or 3
-    slice_shape = avrg_field.shape[2:]
-
-    rank_weights = np.zeros(
-        (avrg_field.shape), dtype=np.float64
-    )  # double to avoid precision errors
-
-    for i in range(0, n_slices):
-
-        # Elements that are averaged into this slice
-        elements = elements_in_slice[i]
-
-        # Get the mass matrix and the field in the stack of elements.
-        # Both have shape (n_stack, lz, ly, lx), where n_stack = len(elements)
-        B_stack = np.float64(coef.B[elements, :, :, :])
-        field_stack = np.float64(field[elements, :, :, :])
-
-        # Total mass at each point of the slice. The sum is over all the points that collapse
-        # into it: those of all elements in the stack (axis 0) and those along the averaging
-        # direction inside each element (axis direction).
-        # For direction 1: (n_stack, lz, ly, lx) -> sum -> (ly, lx) -> reshape -> (1, 1, ly, lx)
-        b = np.sum(B_stack, axis=(0, direction)).reshape(b_shape)
-
-        # Averaging weights, i.e. the fraction of the total mass that each point has.
-        # (n_stack, lz, ly, lx) / (1, 1, ly, lx) -> (n_stack, lz, ly, lx)
-        # They add up to 1 over the axes (0, direction).
-        weights = B_stack / b
-
-        # Do the weighted sum over the specified direction to get the average
-        # (n_stack, lz, ly, lx) -> sum -> (ly, lx)
-        avrg_field[i, 0, :, :] = np.sum(field_stack * weights, axis=(0, direction))
-
-        # Keep the total mass. It is the weight of this rank in the global average.
-        # (1, 1, ly, lx) -> (ly, lx)
-        rank_weights[i, 0, :, :] = b.reshape(slice_shape)
+    # Weighted average of each stack. Stacks without elements are left at zero.
+    # avrg_field is (n_slices, 1, n2, n1). Its axis 1 is the direction that was averaged, and
+    # it is kept with size 1 because the writer needs 4 axes. The index 0 skips it, so that
+    # both sides are (n_slices, n2, n1).
+    avrg_field[:, 0, :, :] = np.divide(num, b, out=np.zeros_like(num), where=b > 0)
+    # Add the axis of size 1 to the weights too. (n_slices, n2, n1) -> (n_slices, 1, n2, n1)
+    rank_weights = b.reshape(avrg_field.shape)
 
     return rank_weights
 
@@ -658,6 +661,9 @@ def average_slice_global(
         destination=destinations, data=weigth_data, dtype=dtype
     )
 
+    # The router returns flattened arrays, so recover the shape of the slices.
+    # (n_recv * n2 * n1,) -> (n_recv, 1, n2, n1), where n_recv is the number of slices that
+    # were sent by that rank, and (n2, n1) are the two axes of the plane of the slice.
     for i in range(0, len(unique_field_data)):
         unique_field_data[i] = unique_field_data[i].reshape(
             (-1, avrg_field.shape[1], avrg_field.shape[2], avrg_field.shape[3])
@@ -671,45 +677,21 @@ def average_slice_global(
 
     if len(sources) > 0:
 
-        # At this point, for the rank sources[ind] we have:
-        # unique_locations[ind]    : (n_recv,), the slice in this rank where each piece goes
-        # unique_field_data[ind]   : (n_recv, 1, ly, lx), averages in the sending rank
-        # unique_rank_weights[ind] : (n_recv, 1, ly, lx), mass of the sending rank
-        # where n_recv is the number of slices that the rank sent.
-
-        # List the pieces that were received for each slice.
-        # received[e] has pairs (ind, j): the piece j sent by the rank sources[ind].
-        # We do it once, instead of searching in all the locations again for every slice.
-        received = [[] for e in range(0, avrg_field.shape[0])]
+        # Sum the weighted averages that every rank sent for each of my elements.
+        # The sums are in double precision.
+        # num and den have the shape of avrg_field, (n_slices, 1, n2, n1).
+        # For the rank sources[ind], location has shape (n_recv,). It tells to which of my
+        # slices I must add each of the n_recv that it sent, which are (n_recv, 1, n2, n1).
+        num = np.zeros(avrg_field.shape, dtype=np.float64)
+        den = np.zeros(avrg_field.shape, dtype=np.float64)
         for ind, location in enumerate(unique_locations):
-            for j, e in enumerate(location):
-                received[e].append((ind, j))
+            np.add.at(num, location, np.float64(unique_field_data[ind]) * unique_rank_weights[ind])
+            np.add.at(den, location, unique_rank_weights[ind])
 
-        for e in range(0, avrg_field.shape[0]):
-
-            # If I do not own this element, then just continue
-            if len(received[e]) == 0:
-                continue
-
-            # Collect the averages and the weights from all ranks that have this slice
-            elem_data = []
-            elem_weights = []
-            for ind, j in received[e]:
-                elem_data.append(np.float64(unique_field_data[ind][j]))
-                elem_weights.append(unique_rank_weights[ind][j])
-
-            # Each piece is (1, ly, lx), so now we have (n_pieces, 1, ly, lx)
-            elem_data = np.array(elem_data)
-            elem_weights = np.array(elem_weights)
-
-            # Average over the pieces, weighting with the mass in each rank.
-            # (n_pieces, 1, ly, lx) -> sum -> (1, ly, lx)
-            num = np.sum(elem_data * elem_weights, axis=0)
-            den = np.sum(elem_weights, axis=0)
-
-            avrg_field[e, :, :, :] = num / den
-
-            elements_i_own.append(e)
+        # The elements I own are the ones that some rank sent. Only these are updated.
+        # The others keep the average from this rank only, and should not be written.
+        elements_i_own = list(np.unique(np.concatenate(unique_locations)))
+        avrg_field[elements_i_own, :, :, :] = num[elements_i_own] / den[elements_i_own]
 
         globally_averaged = True
 
