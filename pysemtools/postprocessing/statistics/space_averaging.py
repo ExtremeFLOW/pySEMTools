@@ -1,6 +1,8 @@
 import json
 import numpy as np
 import os
+from mpi4py import MPI
+from scipy.spatial import cKDTree
 
 from ...monitoring.logger import Logger
 from ...datatypes.msh import Mesh
@@ -9,6 +11,71 @@ from ...datatypes.coef import Coef
 from ...io.ppymech.neksuite import preadnek, pwritenek, pynekread, pynekwrite
 from ...comm.router import Router
 from ...interpolation.point_interpolator.single_point_helper_functions import GLL_pwts
+
+
+def element_centroids(xx, yy, ax):
+    """
+    Centroids of the elements in the plane normal to the homogeneous direction.
+
+    Parameters
+    ----------
+    xx, yy : np.ndarray
+        Coordinates in the plane normal to the homogeneous direction, shape (nelv, lz, ly, lx).
+    ax : tuple
+        Axes of the element arrays that span the plane.
+
+    Returns
+    -------
+    centroids : np.ndarray
+        Centre of the bounding box of each element in the plane, shape (nelv, 2).
+    extent : np.ndarray
+        Smallest side of the bounding box of each element in the plane, shape (nelv,).
+    """
+    x_min, x_max = np.min(xx, axis=ax)[:, 0], np.max(xx, axis=ax)[:, 0]
+    y_min, y_max = np.min(yy, axis=ax)[:, 0], np.max(yy, axis=ax)[:, 0]
+    centroids = np.column_stack((x_min + (x_max - x_min) / 2, y_min + (y_max - y_min) / 2))
+    extent = np.minimum(x_max - x_min, y_max - y_min)
+    return centroids, extent
+
+
+def unique_centroids(centroids, abs_tol):
+    """
+    Group the elements that are stacked in the homogeneous direction.
+
+    Elements of the same stack share their centroid in the plane normal to the
+    homogeneous direction. Two centroids are the same if every component differs by
+    at most abs_tol. abs_tol must be a small fraction of the smallest element, so
+    that neighbouring elements are never grouped together. A tolerance relative to the
+    coordinate values does not work: far from the origin it can be larger than the
+    elements, e.g. in a boundary layer.
+
+    Parameters
+    ----------
+    centroids : np.ndarray
+        Centroids of the elements in the rank, shape (nelv, 2).
+    abs_tol : float
+        Absolute tolerance to consider two centroids the same.
+
+    Returns
+    -------
+    rank_unique_centroids : np.ndarray
+        One centroid per stack of elements, shape (n_unique, 2).
+    elem_to_unique_map : np.ndarray
+        Index of the stack of each element, shape (nelv,).
+    """
+    tree = cKDTree(centroids)
+    elem_to_unique_map = np.full(centroids.shape[0], -1, dtype=np.int64)
+    rank_unique_centroids = []
+    for i in range(centroids.shape[0]):
+        if elem_to_unique_map[i] >= 0:
+            continue
+        # Elements within abs_tol in every component (max norm) form the stack of element i
+        stack = np.asarray(tree.query_ball_point(centroids[i], r=abs_tol, p=np.inf), dtype=np.int64)
+        stack = stack[elem_to_unique_map[stack] < 0]
+        elem_to_unique_map[stack] = len(rank_unique_centroids)
+        rank_unique_centroids.append(centroids[i])
+    rank_unique_centroids = np.array(rank_unique_centroids, dtype=centroids.dtype).reshape(-1, 2)
+    return rank_unique_centroids, elem_to_unique_map
 
 
 def space_average_field_files(
@@ -52,8 +119,9 @@ def space_average_field_files(
         Precision of the data once is read in memory. Precision in file does not matter.
         default is np.single.
     rel_tol : float
-        Relative tolerance to consider when dividing the files into batches.
-        A 1% (1e-2) tolerance is used by default.
+        Tolerance to consider two elements part of the same stack in the homogeneous
+        direction, relative to the smallest element of the mesh (in the plane normal
+        to the homogeneous direction). A 1% (1e-2) tolerance is used by default.
     output_word_size : int
         Word size of the output files. Default is 4 bytes, i.e. single precision.
         The other option is 8 bytes, i.e. double precision.
@@ -86,6 +154,10 @@ def space_average_field_files(
     if field_index_name != "":
         logger.write("info", f"Averaging field files in index: {field_index_name}")
 
+        # Read the json index file
+        with open(field_index_name, "r") as f:
+            file_index = json.load(f)
+
         # Read the mesh
         if mesh_index == "":
             logger.write("warning", "Mesh index not provided")
@@ -104,10 +176,6 @@ def space_average_field_files(
                     "warning", f"we assume that the mesh index correspond to {mesh_index}"
                 )
                 break
-    
-        # Read the json index file
-        with open(field_index_name, "r") as f:
-            file_index = json.load(f)
 
         logger.write("info", f"Reading mesh from file {mesh_index} in {field_index_name}")
         logger.write("info", f"Reading mesh in precision:  {dtype}")
@@ -174,20 +242,19 @@ def space_average_field_files(
     # Find the centroid of all elements:
     # First assumption here. We assume that all these values will not change in the z direction
     # So we pick the first one
-    x_bar = (
-        np.min(xx, axis=ax)[:, 0]
-        + (np.max(xx, axis=ax)[:, 0] - np.min(xx, axis=ax)[:, 0]) / 2
-    )
-    y_bar = (
-        np.min(yy, axis=ax)[:, 0]
-        + (np.max(yy, axis=ax)[:, 0] - np.min(yy, axis=ax)[:, 0]) / 2
-    )
-    centroids = np.zeros((msh.nelv, 2), dtype=dtype)
-    centroids[:, 0] = x_bar
-    centroids[:, 1] = y_bar
+    centroids, extent = element_centroids(xx, yy, ax)
 
-    # Find the unique centroids in the rank
-    rank_unique_centroids = np.unique(centroids, axis=0)
+    # Two elements belong to the same stack if their centroids differ by less than a
+    # fraction rel_tol of the smallest element of the mesh.
+    abs_tol = rel_tol * comm.allreduce(np.min(extent) if extent.size > 0 else np.inf, op=MPI.MIN)
+    logger.write("info", f"Tolerance to match the cross-sections: {abs_tol}")
+
+    # Find the unique centroids in the rank and map the elements to them
+    logger.write(
+        "info",
+        f"Mapping the indices of the original elements to those of the unique elements in the specified direction",
+    )
+    rank_unique_centroids, elem_to_unique_map = unique_centroids(centroids, abs_tol)
 
     # Get el owners
     el_owner = get_el_owner(
@@ -196,23 +263,21 @@ def space_average_field_files(
         rt=rt,
         dtype=dtype,
         rel_tol=rel_tol,
+        abs_tol=abs_tol,
     )
-
-    # Map centroids to unique centroids in this rank
-    logger.write(
-        "info",
-        f"Mapping the indices of the original elements to those of the unique elements in the specified direction",
-    )
-    elem_to_unique_map = np.zeros((msh.nelv), dtype=np.int64)
-    for i in range(0, msh.nelv):
-        elem_to_unique_map[i] = np.where(
-            np.all(
-                np.isclose(rank_unique_centroids, centroids[i, :], rtol=rel_tol), axis=1
-            )
-        )[0][0]
 
     logger.write("info", f"Getting 2D slices")
     # Create a 2D sem arrays to hold averages
+    # The 3D arrays are (nelv, lz, ly, lx). The axis that we average disappears, and the two
+    # that are left are the plane of the slice. These are always put in the last two axes:
+    #   z: (nelv, lz, ly, lx) -> (n_slices, 1, ly, lx). The plane is x-y
+    #   y: (nelv, lz, ly, lx) -> (n_slices, 1, lz, lx). The plane is x-z
+    #   x: (nelv, lz, ly, lx) -> (n_slices, 1, lz, ly). The plane is y-z
+    # The axis of size 1 is needed to write the files. The Mesh and the writer expect
+    # (nelv, lz, ly, lx), and a file is 2D if lz = 1. So the size 1 must always be in axis 1,
+    # also when the direction we average is x or y.
+    # slice_shape has all slices in the rank. slice_shape_e is for those that the rank owns
+    # and writes, so the -1 becomes len(elements_i_own).
     if homogeneous_dir == "z":
         slice_shape = (rank_unique_centroids.shape[0], 1, msh.ly, msh.lx)
         slice_shape_e = (-1, 1, msh.ly, msh.lx)
@@ -250,34 +315,40 @@ def space_average_field_files(
 
     logger.write("info", f"Verifying averaging")
 
-    if global_average:
-        passed = True
-        for e in elements_i_own:
+    # The coordinates in the plane do not change along the homogeneous direction, so the
+    # average of every element must be its own coordinates. The elements are indexed in
+    # the rank (e), their slices by stack (elem_to_unique_map[e]).
+    passed = True
+    for e in range(0, msh.nelv):
 
-            if direction == 1:
-                t1 = np.allclose(x_2d[elem_to_unique_map[e], :, :, :], xx[e, 0, :, :])
-                t2 = np.allclose(y_2d[elem_to_unique_map[e], :, :, :], yy[e, 0, :, :])
-            elif direction == 2:
-                t1 = np.allclose(x_2d[elem_to_unique_map[e], :, :, :], xx[e, :, 0, :])
-                t2 = np.allclose(y_2d[elem_to_unique_map[e], :, :, :], yy[e, :, 0, :])
-            elif direction == 3:
-                t1 = np.allclose(x_2d[elem_to_unique_map[e], :, :, :], xx[e, :, :, 0])
-                t2 = np.allclose(y_2d[elem_to_unique_map[e], :, :, :], yy[e, :, :, 0])
+        if direction == 1:
+            t1 = np.allclose(x_2d[elem_to_unique_map[e], 0, :, :], xx[e, 0, :, :])
+            t2 = np.allclose(y_2d[elem_to_unique_map[e], 0, :, :], yy[e, 0, :, :])
+        elif direction == 2:
+            t1 = np.allclose(x_2d[elem_to_unique_map[e], 0, :, :], xx[e, :, 0, :])
+            t2 = np.allclose(y_2d[elem_to_unique_map[e], 0, :, :], yy[e, :, 0, :])
+        elif direction == 3:
+            t1 = np.allclose(x_2d[elem_to_unique_map[e], 0, :, :], xx[e, :, :, 0])
+            t2 = np.allclose(y_2d[elem_to_unique_map[e], 0, :, :], yy[e, :, :, 0])
 
-            passed = np.all([t1, t2])
+        passed = t1 and t2
 
-            if not passed:
-                break
+        if not passed:
+            break
 
-        if passed:
-            logger.write("info", f"Averaging test passed: {passed}")
-        else:
-            logger.write("error", f"Averaging test passed: {passed}")
+    if passed:
+        logger.write("info", f"Averaging test passed: {passed}")
+    else:
+        logger.write("error", f"Averaging test passed: {passed}")
 
     # Create 2d mesh object
     logger.write("info", f"Creating 2D mesh object on ranks that have them")
     comm_2d = comm.Split(color=1 if global_average else 0, key=comm.Get_rank())
     if global_average:
+        # Pick only the slices this rank owns, since these are the ones it writes.
+        # (n_slices, 1, n2, n1) -> (n_own, 1, n2, n1), where (n2, n1) is the plane of the slice.
+        # The writer reads this as (nelv, lz, ly, lx) with lz = 1. So in the file, x and y are
+        # the two coordinates of the plane, whatever the direction we averaged.
         x_2d_msh = x_2d[elements_i_own, :, :, :].reshape(slice_shape_e)
         y_2d_msh = y_2d[elements_i_own, :, :, :].reshape(slice_shape_e)
         z_2d_msh = np.zeros_like(x_2d_msh)
@@ -289,6 +360,9 @@ def space_average_field_files(
             x_, _ = GLL_pwts(nn)
             x_gll_ = np.flip(x_)
 
+            # The writer makes a 3D file if lz > 1. Thus, repeat the slice nn times in axis 1.
+            # (n_own, 1, n2, n1) -> (n_own, nn, n2, n1). The z coordinate of the copies are
+            # the quadrature nodes, reshaped to (1, nn, 1, 1) so that they vary in axis 1 only.
             x_2d_msh = np.tile(x_2d_msh, (1, nn, 1, 1))
             y_2d_msh = np.tile(y_2d_msh, (1, nn, 1, 1))
             z_2d_msh = np.tile(z_2d_msh, (1, nn, 1, 1))
@@ -388,10 +462,13 @@ def space_average_field_files(
 
             if global_average:
 
+                # The fields need the same shape as the mesh that is written.
+                # (n_slices, 1, n2, n1) -> (n_own, 1, n2, n1)
                 add_field = field_2d[elements_i_own, :, :, :].reshape(slice_shape_e)
 
                 if output_in_3d:
 
+                    # (n_own, 1, n2, n1) -> (n_own, nn, n2, n1)
                     add_field = np.tile(add_field, (1, nn, 1, 1))
 
                 if (field_key == "w") and not output_in_3d  :
@@ -477,34 +554,46 @@ def average_field_in_dir_local(
     rank_weights : np.ndarray
         Array of shape (nelv, 1, ly, lx) with the weights used to average
     """
-    rank_weights = np.zeros(
-        (avrg_field.shape), dtype=np.float64
-    )  # double to avoid precision errors
+    # The average of each slice is sum(field * B) / sum(B), where B is the mass matrix. The
+    # sums go over all the points that collapse into the slice. We do them in two steps:
+    # Step 1 sums inside each 3D element, and step 2 sums the elements of the same stack.
+    # The sums are in double precision to avoid problems with single precision data.
 
-    for i in range(0, avrg_field.shape[0]):
+    # Step 1: Sum inside each element, along the homogeneous direction.
+    # The arrays are (nelv, lz, ly, lx), so the axis to sum, i.e. the one that disappears,
+    # depends on the direction we average:
+    #
+    #   homogeneous_dir   direction (axis)   (nelv, lz, ly, lx) becomes
+    #         z                 1                (nelv, ly, lx)
+    #         y                 2                (nelv, lz, lx)
+    #         x                 3                (nelv, lz, ly)
+    #
+    # nelv is the number of 3D elements in the rank. From here on there is no need to treat
+    # the directions differently. We call the two axes that are left (n2, n1).
+    b_elem = np.sum(np.float64(coef.B), axis=direction)  # (nelv, n2, n1)
+    f_elem = np.sum(np.float64(field) * coef.B, axis=direction)  # (nelv, n2, n1)
 
-        # Averaging weights
-        if direction == 1:
-            b_shape = (1, 1, coef.B.shape[2], coef.B.shape[3])
-        elif direction == 2:
-            b_shape = (1, coef.B.shape[1], 1, coef.B.shape[3])
-        elif direction == 3:
-            b_shape = (1, coef.B.shape[1], coef.B.shape[2], 1)
+    # Step 2: Sum the elements that are in the same stack.
+    # There is one entry per slice, so the first axis goes from nelv to n_slices, which is
+    # avrg_field.shape[0]. The two axes of the plane, b_elem.shape[1:] = (n2, n1), stay.
+    b = np.zeros((avrg_field.shape[0],) + b_elem.shape[1:], dtype=np.float64)  # (n_slices, n2, n1)
+    num = np.zeros_like(b)  # (n_slices, n2, n1)
+    # elem_to_unique_map has shape (nelv,) and tells the slice of each element. np.add.at is
+    # the same as this loop, but faster:
+    #   for e in range(nelv):
+    #       b[elem_to_unique_map[e], :, :] += b_elem[e, :, :]
+    # Note that b[elem_to_unique_map] += b_elem would be wrong. If an index is repeated, i.e.
+    # if a stack has many elements, numpy would only add the last one.
+    np.add.at(b, elem_to_unique_map, b_elem)
+    np.add.at(num, elem_to_unique_map, f_elem)
 
-        b = np.sum(
-            np.float64(coef.B[np.where(elem_to_unique_map == i)[0], :, :, :]),
-            axis=(0, direction),
-        ).reshape(b_shape)
-        weights = coef.B[elem_to_unique_map == i, :, :, :] / b
-
-        # Do the weighted sum over the specified direction to get the average
-        avrg_field[i, 0, :, :] = np.sum(
-            np.float64(field[elem_to_unique_map == i, :, :, :]) * (weights),
-            axis=(0, direction),
-        )
-        rank_weights[i, 0, :, :] = b.reshape(
-            (int(np.sqrt(b.size)), int(np.sqrt(b.size)))
-        )
+    # Weighted average of each stack. Stacks without elements are left at zero.
+    # avrg_field is (n_slices, 1, n2, n1). Its axis 1 is the direction that was averaged, and
+    # it is kept with size 1 because the writer needs 4 axes. The index 0 skips it, so that
+    # both sides are (n_slices, n2, n1).
+    avrg_field[:, 0, :, :] = np.divide(num, b, out=np.zeros_like(num), where=b > 0)
+    # Add the axis of size 1 to the weights too. (n_slices, n2, n1) -> (n_slices, 1, n2, n1)
+    rank_weights = b.reshape(avrg_field.shape)
 
     return rank_weights
 
@@ -572,6 +661,9 @@ def average_slice_global(
         destination=destinations, data=weigth_data, dtype=dtype
     )
 
+    # The router returns flattened arrays, so recover the shape of the slices.
+    # (n_recv * n2 * n1,) -> (n_recv, 1, n2, n1), where n_recv is the number of slices that
+    # were sent by that rank, and (n2, n1) are the two axes of the plane of the slice.
     for i in range(0, len(unique_field_data)):
         unique_field_data[i] = unique_field_data[i].reshape(
             (-1, avrg_field.shape[1], avrg_field.shape[2], avrg_field.shape[3])
@@ -585,33 +677,21 @@ def average_slice_global(
 
     if len(sources) > 0:
 
-        for e in range(0, avrg_field.shape[0]):
+        # Sum the weighted averages that every rank sent for each of my elements.
+        # The sums are in double precision.
+        # num and den have the shape of avrg_field, (n_slices, 1, n2, n1).
+        # For the rank sources[ind], location has shape (n_recv,). It tells to which of my
+        # slices I must add each of the n_recv that it sent, which are (n_recv, 1, n2, n1).
+        num = np.zeros(avrg_field.shape, dtype=np.float64)
+        den = np.zeros(avrg_field.shape, dtype=np.float64)
+        for ind, location in enumerate(unique_locations):
+            np.add.at(num, location, np.float64(unique_field_data[ind]) * unique_rank_weights[ind])
+            np.add.at(den, location, unique_rank_weights[ind])
 
-            # Consider using list comprehension here
-            elem_data = []
-            elem_weights = []
-            for ind, location in enumerate(unique_locations):
-                if np.any(location == e):
-                    elem_data.append(
-                        np.float64(unique_field_data[ind][np.where(location == e)])
-                    )
-                    elem_weights.append(
-                        unique_rank_weights[ind][np.where(location == e)]
-                    )
-
-            elem_data = np.array(elem_data)
-            elem_weights = np.array(elem_weights)
-
-            # If I do not own this element, then just continue
-            if elem_data.size == 0:
-                continue
-
-            num = np.sum(elem_data * elem_weights, axis=(0, 1))
-            den = np.sum(elem_weights, axis=(0, 1))
-
-            avrg_field[e, :, :, :] = num / den
-
-            elements_i_own.append(e)
+        # The elements I own are the ones that some rank sent. Only these are updated.
+        # The others keep the average from this rank only, and should not be written.
+        elements_i_own = list(np.unique(np.concatenate(unique_locations)))
+        avrg_field[elements_i_own, :, :, :] = num[elements_i_own] / den[elements_i_own]
 
         globally_averaged = True
 
@@ -619,8 +699,33 @@ def average_slice_global(
 
 
 def get_el_owner(
-    logger=None, rank_unique_centroids=None, rt=None, dtype=np.single, rel_tol=0.01
+    logger=None, rank_unique_centroids=None, rt=None, dtype=np.single, rel_tol=0.01, abs_tol=None
 ):
+    """
+    Find the rank that averages and writes each stack of elements.
+
+    Parameters
+    ----------
+    rank_unique_centroids : np.ndarray
+        Centroids of the stacks of elements in the rank, shape (n_unique, 2).
+    rel_tol : float
+        Relative tolerance on the coordinates to consider two centroids the same.
+        Only used if abs_tol is not given. It can match neighbouring elements far from
+        the origin, so prefer abs_tol.
+    abs_tol : float
+        Absolute tolerance to consider two centroids the same, e.g. a fraction of the
+        smallest element as in space_average_field_files.
+
+    Returns
+    -------
+    el_owner : np.ndarray
+        Rank owner of each stack and its index in the owner rank, shape (n_unique, 2).
+    """
+
+    def matches(centroid):
+        if abs_tol is None:
+            return np.all(np.isclose(rank_unique_centroids, centroid, rtol=rel_tol), axis=1)
+        return np.all(np.isclose(rank_unique_centroids, centroid, rtol=0.0, atol=abs_tol), axis=1)
 
     logger.write("info", f"Identifying which rank will take charge of the 2D elements")
     logger.write("warning", f"This might be slow...")
@@ -634,8 +739,9 @@ def get_el_owner(
 
     ## Doing with this loop for memory efficiency, rather than creating a big a array
     ## Consider doing this in bigger batches, rather than point per point.
-    ### Buffer to store each centroid
-    centroid = np.zeros((1, 2), dtype=dtype)
+    ### Buffer to store each centroid. Sent in double precision, so that the
+    ### tolerance and not the rounding decides if two centroids are the same.
+    centroid = np.zeros((1, 2), dtype=np.double)
     ### Buffer to store the rank and element owner of the centroid
     el_owner = np.zeros((rank_unique_centroids.shape[0], 2), dtype=np.int64)
     ### In this case, we send our centroid to all ranks
@@ -656,7 +762,7 @@ def get_el_owner(
 
         ### send my centroid to all ranks and recieve the centroids from all others
         sources, recvbf = rt.all_to_all(
-            destination=destination, data=centroid, dtype=np.single
+            destination=destination, data=centroid, dtype=np.double
         )
 
         ### Prepare a response array list indicating if I have the centroid that the rank sent.
@@ -669,19 +775,11 @@ def get_el_owner(
             ### Flag == 0 if I do not have the centroid
             ### Flag == 1 if I have the centroid with a relative tolerance
             flag = np.zeros((2), dtype=np.int32)
-            if np.any(
-                np.all(
-                    np.isclose(rank_unique_centroids, recvbf[j], rtol=rel_tol), axis=1
-                )
-            ):
+            match = matches(recvbf[j])
+            if np.any(match):
                 flag[0] = 1
                 ### El id of the unique element that holds it
-                flag[1] = np.where(
-                    np.all(
-                        np.isclose(rank_unique_centroids, recvbf[j], rtol=rel_tol),
-                        axis=1,
-                    )
-                )[0][0]
+                flag[1] = np.where(match)[0][0]
 
             ### Append the flag to the response list
             response.append(flag)

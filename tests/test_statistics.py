@@ -278,23 +278,17 @@ def test_space_averaging():
     else:
         return 
     
-    x_bar =  np.min(xx, axis=ax)[:,0]  + (np.max(xx, axis=ax)[:, 0] - np.min(xx, axis=ax)[:, 0])/2
-    y_bar =  np.min(yy, axis=ax)[:,0]  + (np.max(yy, axis=ax)[:, 0] - np.min(yy, axis=ax)[:, 0])/2
-    centroids = np.zeros((msh.nelv, 2), dtype=dtype)
-    centroids[:, 0] = x_bar
-    centroids[:, 1] = y_bar
+    centroids, extent = element_centroids(xx, yy, ax)
 
-    # Find the unique centroids in the rank
-    rank_unique_centroids = np.unique(centroids, axis=0)
-    
-    # Get el owners
-    el_owner = get_el_owner(logger = logger, rank_unique_centroids = rank_unique_centroids, rt = rt, dtype = dtype, rel_tol=rel_tol)
+    # Elements of one stack differ by less than a fraction of the smallest element
+    abs_tol = rel_tol * comm.allreduce(np.min(extent), op=MPI.MIN)
 
-    # Map centroids to unique centroids in this rank
+    # Find the unique centroids in the rank and map the elements to them
     logger.write("info", f"Mapping the indices of the original elements to those of the unique elements in the specified direction")
-    elem_to_unique_map = np.zeros((msh.nelv), dtype=np.int64)
-    for i in range(0, msh.nelv):
-        elem_to_unique_map[i] = np.where(np.all(np.isclose(rank_unique_centroids, centroids[i, :], rtol=rel_tol), axis=1))[0][0]
+    rank_unique_centroids, elem_to_unique_map = unique_centroids(centroids, abs_tol)
+
+    # Get el owners
+    el_owner = get_el_owner(logger = logger, rank_unique_centroids = rank_unique_centroids, rt = rt, dtype = dtype, rel_tol=rel_tol, abs_tol=abs_tol)
 
 
     logger.write("info", f"Getting 2D slices")
@@ -320,29 +314,29 @@ def test_space_averaging():
 
     logger.write("info", f"Verifying averaging")
 
-    if global_average:
-        passed = True
-        for e in elements_i_own:
-            
-            if direction == 1:
-                t1 = np.allclose(x_2d[elem_to_unique_map[e], :, :, :], xx[e, 0, :, :])
-                t2 = np.allclose(y_2d[elem_to_unique_map[e], :, :, :], yy[e, 0, :, :])
-            elif direction == 2:
-                t1 = np.allclose(x_2d[elem_to_unique_map[e], :, :, :], xx[e, :, 0, :])
-                t2 = np.allclose(y_2d[elem_to_unique_map[e], :, :, :], yy[e, :, 0, :])
-            elif direction == 3:
-                t1 = np.allclose(x_2d[elem_to_unique_map[e], :, :, :], xx[e, :, :, 0])
-                t2 = np.allclose(y_2d[elem_to_unique_map[e], :, :, :], yy[e, :, :, 0])
-                 
-            passed = np.all([t1, t2])
+    # Every element (e, indexed in the rank) must match the slice of its stack
+    passed = True
+    for e in range(0, msh.nelv):
 
-            if not passed:
-                break
-        
-        if passed:
-            logger.write("info", f"Averaging test passed: {passed}")
-        else:
-            logger.write("error", f"Averaging test passed: {passed}")
+        if direction == 1:
+            t1 = np.allclose(x_2d[elem_to_unique_map[e], 0, :, :], xx[e, 0, :, :])
+            t2 = np.allclose(y_2d[elem_to_unique_map[e], 0, :, :], yy[e, 0, :, :])
+        elif direction == 2:
+            t1 = np.allclose(x_2d[elem_to_unique_map[e], 0, :, :], xx[e, :, 0, :])
+            t2 = np.allclose(y_2d[elem_to_unique_map[e], 0, :, :], yy[e, :, 0, :])
+        elif direction == 3:
+            t1 = np.allclose(x_2d[elem_to_unique_map[e], 0, :, :], xx[e, :, :, 0])
+            t2 = np.allclose(y_2d[elem_to_unique_map[e], 0, :, :], yy[e, :, :, 0])
+
+        passed = t1 and t2
+
+        if not passed:
+            break
+
+    if passed:
+        logger.write("info", f"Averaging test passed: {passed}")
+    else:
+        logger.write("error", f"Averaging test passed: {passed}")
 
     assert passed
 
