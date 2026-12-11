@@ -84,23 +84,64 @@ def fourier_normalization(N_samples):
     return np.sqrt(N_samples)
 
 
-def degenerate_scaling(kappa):
+def has_negative_pair(kappa, N_samples=None):
+    """
+    Check if the wavenumber kappa has a separate negative wavenumber -kappa in an fft of N_samples.
+
+    kappa = 0 has none. With an even N_samples, kappa = N_samples // 2 (Nyquist) has none either:
+    -N/2 and N/2 are the same coefficient, since exp(i pi j) = exp(-i pi j). With an odd N_samples,
+    every kappa >= 1 has its pair.
+
+    Parameters
+    ----------
+    kappa : int
+        Wavenumber to check
+    N_samples : int, optional
+        Number of samples in the fft. If None, only kappa = 0 is taken as unpaired.
+    """
+    if kappa == 0:
+        return False
+    if N_samples is not None and N_samples % 2 == 0 and kappa == N_samples // 2:
+        return False
+    return True
+
+
+def degenerate_scaling(kappa, N_samples=None):
     """
     Get the scaling factor for the degenerate wavenumbers.
 
     This alludes to wavebnumbers were we only calculate things once but that because symetries we have to multiply by 2 or more.
+    A wavenumber stands for itself and its negative pair, so its energy counts twice, except for kappa = 0
+    and, with an even number of samples, for the Nyquist wavenumber N_samples // 2 (see has_negative_pair).
 
     Parameters
     ----------
     kappa : int
         Wavenumber to get the scaling for
+    N_samples : int, optional
+        Number of samples in the fft. Give it, so that the Nyquist wavenumber is scaled correctly.
+        If None, every kappa != 0 is scaled by sqrt(2).
     """
 
-    if kappa == 0:
-        scaling = 1
-    else:
+    if has_negative_pair(kappa, N_samples):
         scaling = 2
+    else:
+        scaling = 1
     return np.sqrt(scaling)
+
+
+def check_fft_axis(fft_axis, distributed_axis):
+    """
+    Check that the fft axis is not the axis the data is distributed over.
+
+    The fft is done on the data of each rank, so it needs the whole fft axis in every rank.
+    A parallel fft is not implemented.
+    """
+    if distributed_axis is not None and distributed_axis == fft_axis:
+        raise ValueError(
+            f"distributed_axis ({distributed_axis}) is the fft_axis: the fft would only see the part of the axis "
+            "in each rank. Distribute the data over another axis (a parallel fft is not implemented)."
+        )
 
 
 def physical_space(
@@ -208,7 +249,7 @@ def physical_space(
 
                     # Fill the buffer with the proper wavenumber contribution
                     fourier_field_3d[i][positive_wavenumber_slice] = field_list_2d[i]
-                    if kappa != 0:
+                    if has_negative_pair(kappa, N_samples):
                         fourier_field_3d[i][negative_wavenumber_slice] = np.conj(
                             field_list_2d[i]
                         )
@@ -262,7 +303,7 @@ def physical_space(
 
                     # Fill the buffer with the proper wavenumber contribution
                     fourier_field_3d[positive_wavenumber_slice] = field_list_2d[i]
-                    if kappa != 0:
+                    if has_negative_pair(kappa, N_samples):
                         fourier_field_3d[negative_wavenumber_slice] = np.conj(
                             field_list_2d[i]
                         )
@@ -304,6 +345,7 @@ def extended_pod_1_homogenous_direction(
     number_of_pod_fields = len(extended_pod_fields)
     
     # Read the mass matrix simply to set up sizes
+    check_fft_axis(fft_axis, distributed_axis)
     if distributed_axis is not None:
         parallel_io = True
     else:
@@ -373,7 +415,7 @@ def extended_pod_1_homogenous_direction(
             wavenumber_data = []
             for i in range(0, number_of_pod_fields):
                 wavenumber_data.append(
-                    fld_data[i][positive_wavenumber_slice] * degenerate_scaling(kappa)
+                    fld_data[i][positive_wavenumber_slice] * degenerate_scaling(kappa, N_samples)
                 )  # Here add contributions from negative wavenumbers
 
             # Put the fourier snapshot data into a column array
@@ -397,7 +439,7 @@ def extended_pod_1_homogenous_direction(
     for kappa in range(0, number_of_frequencies):
         extended_modes[kappa] /= pod[kappa].d_1t.reshape(1, -1)
 
-        extended_modes[kappa] /= degenerate_scaling(kappa)
+        extended_modes[kappa] /= degenerate_scaling(kappa, N_samples)
 
     # Extend the POD object with the data
     log.write("info", "Extending POD objects with the extended modes")
@@ -500,6 +542,7 @@ def pod_fourier_1_homogenous_direction(
     # Load the mass matrix
     #with h5py.File(mass_matrix_fname, "r") as f:
     #    bm = f[mass_matrix_key][:]
+    check_fft_axis(fft_axis, distributed_axis)
     if distributed_axis is not None:
         parallel_io = True
     else:
@@ -539,7 +582,8 @@ def pod_fourier_1_homogenous_direction(
         for i in range(0, number_of_pod_fields):
             mass_list.append(np.copy(np.sqrt(bm)))
         ioh[kappa].copy_fieldlist_to_xi(mass_list)
-        ioh[kappa].bm1sqrt[:, :] = np.copy(ioh[kappa].xi[:, :])
+        # xi is complex (the fourier coefficients), but the mass matrix is real: copy the real part
+        ioh[kappa].bm1sqrt[:, :] = np.copy(ioh[kappa].xi[:, :].real)
 
         # Instance the POD object
         pod[kappa] = POD(
@@ -595,7 +639,7 @@ def pod_fourier_1_homogenous_direction(
             wavenumber_data = []
             for i in range(0, number_of_pod_fields):
                 wavenumber_data.append(
-                    fld_data[i][positive_wavenumber_slice] * degenerate_scaling(kappa)
+                    fld_data[i][positive_wavenumber_slice] * degenerate_scaling(kappa, N_samples)
                 )  # Here add contributions from negative wavenumbers
 
             # Put the fourier snapshot data into a column array
@@ -657,7 +701,7 @@ def pod_fourier_1_homogenous_direction(
         pod[kappa].scale_modes(comm, bm1sqrt=ioh[kappa].bm1sqrt, op="div")
 
         # Scale back the modes (with wavenumbers and degeneracy)
-        pod[kappa].u_1t = pod[kappa].u_1t / degenerate_scaling(kappa)
+        pod[kappa].u_1t = pod[kappa].u_1t / degenerate_scaling(kappa, N_samples)
 
         # Rotate local modes back to global, This only enters in effect if global_update = false
         pod[kappa].rotate_local_modes_to_global(comm)
@@ -726,6 +770,7 @@ def write_3dfield_to_file(
     None
     """
     
+    check_fft_axis(fft_axis, distributed_axis)
     if distributed_axis is not None:
         parallel_io = True
     else:

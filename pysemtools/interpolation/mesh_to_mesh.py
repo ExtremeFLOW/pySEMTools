@@ -4,13 +4,14 @@ import numpy as np
 from .point_interpolator.single_point_legendre_interpolator import (
     LegendreInterpolator as element_interpolator_c,
 )
+from .point_interpolator.single_point_helper_functions import lag_interp_matrix_at_xtest
 from ..datatypes.msh import Mesh
 from ..datatypes.field import Field, FieldRegistry
 from typing import Union
 
 
 class PRefiner:
-    """Class to perform p-refinement on a sem mesh"""
+    """Class to perform p-refinement on a sem mesh (3D, or 2D with lz = 1)"""
 
     def __init__(self, n_old=8, n_new=8, dtype=None):
 
@@ -21,6 +22,10 @@ class PRefiner:
         # Initialize the element interpolators
         self.ei_old = element_interpolator_c(n_old)
         self.ei_new = element_interpolator_c(n_new)
+
+        # 1D interpolation matrix from the old GLL points to the new ones, (n_old, n_new). The element
+        # interpolators are 3D only, so 2D elements (lz = 1) are interpolated with this matrix.
+        self.lk_1d = lag_interp_matrix_at_xtest(self.ei_old.x_gll, self.ei_new.x_gll)
 
         # Define some dummy variables
         self.lx = None
@@ -36,6 +41,8 @@ class PRefiner:
         self.ly = self.n
         if msh.lz > 1:
             self.lz = self.n
+        else:
+            self.lz = 1
         self.nelv = msh.nelv
 
         if isinstance(self.dtype, type(None)):
@@ -49,20 +56,10 @@ class PRefiner:
         z = np.zeros((msh.nelv, self.lz, self.ly, self.lx), dtype=dtype)
 
         # Loop over the elements and perform the interpolation
-        x_gll = self.ei_new.x_gll
-        y_gll = self.ei_new.x_gll
-        w_gll = self.ei_new.x_gll
-
         for e in range(0, msh.nelv):
-            x[e, :, :, :] = self.ei_old.interpolate_field_at_rst_vector(
-                x_gll, y_gll, w_gll, msh.x[e, :, :, :]
-            )
-            y[e, :, :, :] = self.ei_old.interpolate_field_at_rst_vector(
-                x_gll, y_gll, w_gll, msh.y[e, :, :, :]
-            )
-            z[e, :, :, :] = self.ei_old.interpolate_field_at_rst_vector(
-                x_gll, y_gll, w_gll, msh.z[e, :, :, :]
-            )
+            x[e, :, :, :] = self.interpolate_element(msh.x[e, :, :, :])
+            y[e, :, :, :] = self.interpolate_element(msh.y[e, :, :, :])
+            z[e, :, :, :] = self.interpolate_element(msh.z[e, :, :, :])
 
         # Create the msh object
         new_msh = Mesh(comm, x=x, y=y, z=z)
@@ -115,24 +112,23 @@ class PRefiner:
                 np.zeros((self.nelv, self.lz, self.ly, self.lx), dtype=dtype)
             )
 
-        # Get the RST coordinates of the new points
-        x_gll = self.ei_new.x_gll
-        y_gll = self.ei_new.x_gll
-        w_gll = self.ei_new.x_gll
-
         ff = 0
         for field in field_list:
 
             for e in range(0, self.nelv):
-                interpolated_fields[ff][e, :, :, :] = (
-                    self.ei_old.interpolate_field_at_rst_vector(
-                        x_gll, y_gll, w_gll, field[e, :, :, :]
-                    )
-                )
+                interpolated_fields[ff][e, :, :, :] = self.interpolate_element(field[e, :, :, :])
 
             ff += 1
 
         return interpolated_fields
+
+    def interpolate_element(self, field_e):
+        """Interpolate the field of one element (lz, ly, lx) to the GLL points of the new order"""
+        if field_e.shape[0] == 1:
+            # 2D element: interpolate along s and r with the 1D matrix
+            return (self.lk_1d.T @ field_e[0] @ self.lk_1d)[np.newaxis, :, :]
+        x_gll = self.ei_new.x_gll
+        return self.ei_old.interpolate_field_at_rst_vector(x_gll, x_gll, x_gll, field_e)
 
 
 class PMapper:

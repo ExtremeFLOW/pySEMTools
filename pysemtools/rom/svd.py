@@ -261,10 +261,20 @@ class SVD:
         # Perfrom Svd in all ranks
         # tic_in = time.perf_counter()
         self.log.write("debug", "Performing individual SVD in each rank")
-        ui, di, vti = np.linalg.svd(xi, full_matrices=False)
+        if xi.shape[0] > 0:
+            ui, di, vti = np.linalg.svd(xi, full_matrices=False)
+        else:
+            # A rank without rows contributes nothing to the global svd
+            ui = np.zeros((0, 0), dtype=xi.dtype)
+            di = np.zeros(0, dtype=xi.real.dtype)
+            vti = np.zeros((0, m), dtype=xi.dtype)
         # toc_in = time.perf_counter()
         self.log.write("debug", f"calculated eigen matrices in each rank")
-        yi = np.diag(di) @ vti
+        # A rank with fewer rows than columns gets r < m singular values. Pad yi with zeros to (m, m),
+        # so that every rank sends a block of the same size to the gather (as lcl_to_gbl_svd does).
+        r = di.size
+        yi = np.zeros((m, m), dtype=xi.dtype)
+        yi[:r, :] = np.diag(di) @ vti
         # print(f"Time for SVD of xi in rank {rank}: {toc_in - tic_in:0.4f} seconds")
 
         # Gather yi into y in rank 0
@@ -294,9 +304,10 @@ class SVD:
         comm.Bcast(dy, root=0)
         comm.Bcast(vty, root=0)
         # Now matrix multiply each ui by the corresponding entries in uy
+        # (the first r rows of the block of this rank; the other rows belong to the padding)
         self.log.write("debug", "Performing rotations: local -> global modes")
-        u_local = ui @ uy[rank * m : (rank + 1) * m, :]
-        
+        u_local = ui @ uy[rank * m : rank * m + r, :]
+
         return u_local, dy, vty
     
     def gbl_svd_torch(self, xi, comm):
@@ -341,10 +352,20 @@ class SVD:
 
         # Perform SVD on each rank independently
         self.log.write("debug", "Performing individual SVD in each rank")
-        ui, di, vti = torch.linalg.svd(xi, full_matrices=False)
+        if xi.shape[0] > 0:
+            ui, di, vti = torch.linalg.svd(xi, full_matrices=False)
+        else:
+            # A rank without rows contributes nothing to the global svd
+            ui = torch.zeros((0, 0), dtype=xi.dtype, device=xi.device)
+            di = torch.zeros(0, dtype=xi.real.dtype, device=xi.device)
+            vti = torch.zeros((0, m), dtype=xi.dtype, device=xi.device)
         self.log.write("debug", "Calculated eigen matrices in each rank")
 
-        yi = torch.diag(di) @ vti
+        # A rank with fewer rows than columns gets r < m singular values. Pad yi with zeros to (m, m),
+        # so that every rank sends a block of the same size to the gather (as lcl_to_gbl_svd does).
+        r = di.shape[0]
+        yi = torch.zeros((m, m), dtype=xi.dtype, device=xi.device)
+        yi[:r, :] = torch.diag(di).to(vti.dtype) @ vti
 
         # Prepare buffer for gathering on rank 0
         y = None
@@ -388,8 +409,9 @@ class SVD:
         vty = torch.tensor(vty.numpy(), device=xi.device)
 
         # Compute local rotations
+        # (the first r rows of the block of this rank; the other rows belong to the padding)
         self.log.write("debug", "Performing rotations: local -> global modes")
-        u_local = ui @ uy[rank * m : (rank + 1) * m, :]
+        u_local = ui @ uy[rank * m : rank * m + r, :]
 
         return u_local, dy, vty
 
