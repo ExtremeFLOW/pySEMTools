@@ -121,20 +121,25 @@ class SVD:
             uy, dy, vty = np.linalg.svd(y, full_matrices=False)
             # toc_in = time.perf_counter()
             # print(f"Time for SVD of y in rank {rank}: {toc_in - tic_in:0.4f} seconds")
+            del y
         else:
-            # If the rank is not zero, simply create a buffer to recieve the uy dy and vty
-            uy = np.empty((m * size, m), dtype=uii.dtype)
+            # If the rank is not zero, simply create a buffer to recieve dy and vty
+            uy = None
             dy = np.empty((m), dtype=dii.dtype)
             vty = np.empty((m, m), dtype=vtii.dtype)
-        comm.Bcast(uy, root=0)
+        # Each rank only needs its own (m, m) block of uy to rotate its local basis, so scatter the blocks
+        # instead of broadcasting the whole (m * size, m) matrix to every rank.
+        uy_local = np.empty((m, m), dtype=yii.dtype)
+        comm.Scatter(np.ascontiguousarray(uy) if rank == 0 else None, uy_local, root=0)
+        del uy
         comm.Bcast(dy, root=0)
         comm.Bcast(vty, root=0)
 
         # Perform the rotation of the local bases to obtain the global one
         if self.ifget_all_modes:
-            ui_global = ui @ uy[rank * m : (rank + 1) * m, :]
+            ui_global = ui @ uy_local
         else:
-            ui_global = ui @ uy[rank * m : rank * m + k, :k_set]
+            ui_global = ui @ uy_local[:k, :k_set]
 
         string = f"ui is of shape[{ui.shape[0]},{ui.shape[1]}]"
         self.log.write("debug", string)
@@ -294,19 +299,24 @@ class SVD:
             uy, dy, vty = np.linalg.svd(y, full_matrices=False)
             # toc_in = time.perf_counter()
             # print(f"Time for SVD of y in rank {rank}: {toc_in - tic_in:0.4f} seconds")
+            del y
         else:
-            # If the rank is not zero, simply create a buffer to recieve the uy dy and vty
-            uy = np.empty((m * size, m), dtype=xi.dtype)
+            # If the rank is not zero, simply create a buffer to recieve dy and vty
+            uy = None
             dy = np.empty((m), dtype=xi.real.dtype)
             vty = np.empty((m, m), dtype=xi.dtype)
-        self.log.write("debug", "Broadcasting SVD(y) results")
-        comm.Bcast(uy, root=0)
+        self.log.write("debug", "Scattering and broadcasting SVD(y) results")
+        # Each rank only needs its own (m, m) block of uy to rotate its local basis, so scatter the blocks
+        # instead of broadcasting the whole (m * size, m) matrix to every rank.
+        uy_local = np.empty((m, m), dtype=xi.dtype)
+        comm.Scatter(np.ascontiguousarray(uy) if rank == 0 else None, uy_local, root=0)
+        del uy
         comm.Bcast(dy, root=0)
         comm.Bcast(vty, root=0)
         # Now matrix multiply each ui by the corresponding entries in uy
         # (the first r rows of the block of this rank; the other rows belong to the padding)
         self.log.write("debug", "Performing rotations: local -> global modes")
-        u_local = ui @ uy[rank * m : rank * m + r, :]
+        u_local = ui @ uy_local[:r, :]
 
         return u_local, dy, vty
     
@@ -392,26 +402,31 @@ class SVD:
             uy = uy.cpu().contiguous()
             dy = dy.cpu().contiguous()
             vty = vty.cpu().contiguous()
+            del y, y_cpu
         else:
             # Prepare buffers for broadcast
-            uy = torch.empty((m * size, m), dtype=xi.dtype, device='cpu')
+            uy = None
             dy = torch.empty((m,), dtype=xi.real.dtype, device='cpu')
             vty = torch.empty((m, m), dtype=xi.dtype, device='cpu')
 
-        self.log.write("debug", "Broadcasting SVD(y) results")
-        comm.Bcast(uy.numpy(), root=0)
+        self.log.write("debug", "Scattering and broadcasting SVD(y) results")
+        # Each rank only needs its own (m, m) block of uy to rotate its local basis, so scatter the blocks
+        # instead of broadcasting the whole (m * size, m) matrix to every rank.
+        uy_local = torch.empty((m, m), dtype=xi.dtype, device='cpu')
+        comm.Scatter(uy.numpy() if rank == 0 else None, uy_local.numpy(), root=0)
+        del uy
         comm.Bcast(dy.numpy(), root=0)
         comm.Bcast(vty.numpy(), root=0)
 
         # Move received tensors back to original device
-        uy = torch.tensor(uy.numpy(), device=xi.device)
+        uy_local = torch.tensor(uy_local.numpy(), device=xi.device)
         dy = torch.tensor(dy.numpy(), device=xi.device)
         vty = torch.tensor(vty.numpy(), device=xi.device)
 
         # Compute local rotations
         # (the first r rows of the block of this rank; the other rows belong to the padding)
         self.log.write("debug", "Performing rotations: local -> global modes")
-        u_local = ui @ uy[rank * m : rank * m + r, :]
+        u_local = ui @ uy_local[:r, :]
 
         return u_local, dy, vty
 
